@@ -290,7 +290,7 @@ def bond_read_observations(isin: str, policy_fingerprint: str, after_id: str = "
 
 @mcp.tool()
 def bond_save_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
-    """Append an exact separately locally approved batch of unverified observations."""
+    """Append unverified observations under local authorization; never changes portfolio or Google data."""
     from .bond_dossier import save_bond_observations
     return _safe(save_bond_observations, isin, policy_fingerprint, observations_json)
 

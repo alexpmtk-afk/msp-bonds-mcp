@@ -107,7 +107,7 @@ def _normalized_batch(snapshot, plan, notes, now):
 
 
 def save_notes(db, snapshot, plan, notes, *, now=None):
-    """Internal helper for local tests; not registered as an MCP operation."""
+    """Atomic validated append; runtime enforces local write authorization."""
     _ready(db)
     normalized = _normalized_batch(snapshot, plan, notes, now)
     db.execute("BEGIN IMMEDIATE")

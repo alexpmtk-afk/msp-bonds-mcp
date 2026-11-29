@@ -9,12 +9,13 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .observation_store import initialize_store, read_notes, storage_status, save_approved_batch, approve_exact_batch
+from .observation_store import initialize_store, read_notes, storage_status, save_approved_batch, approve_exact_batch, save_notes
 
 APPROVED_ROOT = r"C:\MCP-HOME\msp-bonds-research-data"
 DB_NAME = "research.sqlite"
 ENABLE_ENV = "MSP_BONDS_RESEARCH_READ_ENABLED"
 WRITE_ENV = "MSP_BONDS_RESEARCH_WRITE_ENABLED"
+WRITE_MODE_ENV = "MSP_BONDS_RESEARCH_WRITE_MODE"
 
 
 def _check_path(path, *, allow_missing_leaf=False):
@@ -80,6 +81,10 @@ def local_storage_status():
         with _open_existing(root) as db:
             result = storage_status(db)
         result["volume_free_bytes"] = shutil.disk_usage(root).free
+        mode = os.environ.get(WRITE_MODE_ENV, "EXACT_APPROVAL")
+        result["write_mode"] = (mode if mode in ("EXACT_APPROVAL", "APPEND_ONLY") else "INVALID")
+        result["write_enabled"] = (os.environ.get(WRITE_ENV) == "1"
+                                   and result["write_mode"] != "INVALID")
         return result
     except (ValueError, OSError, sqlite3.Error):
         return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED"}
@@ -88,8 +93,16 @@ def local_storage_status():
 def write_local_notes(snapshot, plan, notes, *, now=None):
     if os.environ.get(WRITE_ENV) != "1":
         return {"status": "RESEARCH_STORE_WRITE_DISABLED", "persisted": False}
+    mode = os.environ.get(WRITE_MODE_ENV, "EXACT_APPROVAL")
+    if mode not in ("EXACT_APPROVAL", "APPEND_ONLY"):
+        return {"status": "RESEARCH_STORE_WRITE_MODE_INVALID", "persisted": False}
+    if not isinstance(notes, (list, tuple)) or not notes:
+        return {"status": "INVALID_OBSERVATION_BATCH", "persisted": False}
     try:
         with _open_existing(_root(), writable=True) as db:
+            if mode == "APPEND_ONLY":
+                result = save_notes(db, snapshot, plan, notes, now=now)
+                return {**result, "persisted": True, "write_mode": "APPEND_ONLY"}
             return save_approved_batch(db, snapshot, plan, notes, now=now)
     except (ValueError, OSError, sqlite3.Error):
         return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED", "persisted": False}

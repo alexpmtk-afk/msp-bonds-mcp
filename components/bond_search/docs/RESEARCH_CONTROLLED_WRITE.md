@@ -20,3 +20,19 @@ Exact local approvals may add friction; any future broader authorization
 must be explicitly agreed, not inferred. Seven synthetic tests and stdio
 regression required. No HOME deployment or permission changes. Previous 26
 tool schemas preserved; draft has 30 tools.
+
+## Owner-approved append-only mode (29.11.2026)
+
+The owner explicitly authorized automatic addition and reading of research
+observations without manual approval for each batch. The local operator
+must explicitly set MSP_BONDS_RESEARCH_WRITE_MODE=APPEND_ONLY and
+MSP_BONDS_RESEARCH_WRITE_ENABLED=1 after separate deployment acceptance.
+No client parameters set these controls. Unset write mode preserves
+EXACT_APPROVAL; unset write enable disables both modes. Invalid mode fails
+closed. Append uses the same bounded current-policy validation and atomic
+deduplication. Conflicting existing records are not overwritten. Stored
+observations remain unverified. No automatic deletion, trading, changes to
+Google write approvals, or access to other databases. No actual HOME
+environment changes in this revision. Status exposes configured effective
+write mode and flag; neither proves ACL correctness or live acceptance.
+Eight new synthetic temporary-file tests. All 30 draft schemas unchanged.

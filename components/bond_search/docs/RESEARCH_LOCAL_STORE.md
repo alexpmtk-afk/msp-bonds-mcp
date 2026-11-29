@@ -27,3 +27,5 @@ The write path remains internal and is not exposed to MCP yet. Local access
 checks are not a substitute for ACL verification or protection against a
 concurrent local path change. No automated deletion. Seven synthetic tests
 exercise the adapter with temporary files. Full stdio regression required.
+
+Superseded write limitation: see RESEARCH_CONTROLLED_WRITE.md for the owner-approved append-only mode; actual HOME activation remains separate.

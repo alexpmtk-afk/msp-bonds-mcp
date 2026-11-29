@@ -303,7 +303,10 @@ def review_bond_observations(isin: str, policy_fingerprint: str, observations_js
         )
         from msp_bonds_bond_search.observation_store import approve_exact_batch, batch_digest
         if _write:
-            return write_local_notes(snapshot, plan, notes["notes"], now=clock)
+            return write_local_notes(snapshot, plan, [
+                {**row, "subject": isin, "policy_fingerprint": policy_fingerprint}
+                for row in rows
+            ], now=clock)
         # This branch is reachable only by the local CLI, not by an MCP parameter.
         # Escape control characters in displayed untrusted text.
         print(json.dumps(notes["notes"], ensure_ascii=True, indent=2))
@@ -357,7 +360,7 @@ def read_bond_observations(isin: str, policy_fingerprint: str, after_id: str = "
 
 
 def save_bond_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
-    """Append only an exact locally approved batch; no implicit approval."""
+    """Append reported observations under the locally configured write policy."""
     from msp_bonds_bond_search.observation_runtime import WRITE_ENV
     if os.environ.get(WRITE_ENV) != "1":
         return {"status": "RESEARCH_STORE_WRITE_DISABLED", "persisted": False}
