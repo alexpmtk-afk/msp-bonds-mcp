@@ -275,6 +275,13 @@ def bond_analyze(isin: str, check_moex: bool = False, include_ledger: bool = Fal
 
 
 @mcp.tool()
+def bond_review_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Validate a bounded JSON list of reported research notes; no persistence or fact verification."""
+    from .bond_dossier import review_bond_observations
+    return _safe(review_bond_observations, isin, policy_fingerprint, observations_json)
+
+
+@mcp.tool()
 def bond_search(max_items: int = 100, spreadsheet_id: str = "", fetch_all: bool = False) -> dict:
     """Explicitly requested read-only Smart-Lab listing screen; never writes portfolio data.
 

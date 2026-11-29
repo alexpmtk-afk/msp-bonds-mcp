@@ -57,7 +57,12 @@ def normalize_notes(snapshot, plan, notes, *, now=None):
         review_by = None if row.get("review_by") is None else _stamp(row["review_by"])
         if review_by is not None and review_by < observed:
             raise ValueError("REVIEW_BEFORE_OBSERVATION")
+        outcome = row.get("outcome", "EVIDENCE_REPORTED")
+        if outcome not in ("EVIDENCE_REPORTED", "SOURCE_UNAVAILABLE",
+                           "NO_RELEVANT_DATA", "CONFLICT_REPORTED"):
+            raise ValueError("INVALID_NOTE_OUTCOME")
         note = {
+            "outcome": outcome,
             "subject": subject, "policy_fingerprint": snapshot.fingerprint,
             "check_code": code, "source": source,
             "reference": _text(row.get("reference"), 1500),

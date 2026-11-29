@@ -223,3 +223,84 @@ def analyze_bond(isin: str, *, check_moex: bool = False, include_ledger: bool = 
             report["moex_lookup"] = {"status": "INCONCLUSIVE", "reason": "MOEX_LOOKUP_FAILED"}
             report["moex_facts"] = {"status": "INCONCLUSIVE", "reason_code": "MOEX_FACTS_FAILED"}
     return report
+
+
+def review_bond_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Read-only validation of a bounded caller-reported batch; no persistence."""
+    import json
+    from msp_bonds_bond_search.observation_record import normalize_notes
+    from msp_bonds_bond_search.research_routes import review_routed_progress
+
+    if not valid_isin(isin):
+        return {"status": "INVALID_ISIN"}
+    if (not isinstance(policy_fingerprint, str) or not 0 < len(policy_fingerprint) <= 128
+            or not isinstance(observations_json, str) or len(observations_json) > 128000):
+        return {"status": "INVALID_OBSERVATION_REQUEST"}
+
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("DUPLICATE_JSON_KEY")
+            obj[key] = value
+        return obj
+
+    def reject_constant(_):
+        raise ValueError("NONFINITE_JSON_CONSTANT")
+
+    try:
+        rows = json.loads(observations_json, object_pairs_hook=unique_object,
+                          parse_constant=reject_constant)
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("INVALID_BATCH")
+        required = {"check_code", "source", "outcome", "reference", "locator",
+                    "reported_text", "observed_at"}
+        for row in rows:
+            if (not isinstance(row, dict) or not required <= row.keys()
+                    or row.keys() - required - {"review_by"}
+                    or any(not isinstance(row[key], str) for key in required)
+                    or (row.get("review_by") is not None and not isinstance(row["review_by"], str))
+                    or len(row["reference"]) > 500):
+                raise ValueError("INVALID_ROW")
+    except (ValueError, TypeError, RecursionError):
+        return {"status": "INVALID_OBSERVATION_REQUEST"}
+
+    sheet_id = os.environ.get("MSP_BONDS_POLICY_SPREADSHEET_ID", "").strip()
+    if not sheet_id:
+        return {"status": "NOT_CONFIGURED"}
+    try:
+        from msp_bonds_bond_search.google_source import load_from_existing_workspace
+        snapshot = load_from_existing_workspace(sheet_id)
+        plan = build_plan(snapshot, include_ledger=True)
+        plan["isin"] = isin
+    except Exception:
+        return {"status": "POLICY_UNAVAILABLE_OR_INVALID"}
+    if snapshot.fingerprint != policy_fingerprint:
+        return {"status": "POLICY_CHANGED", "refresh_plan": True}
+
+    try:
+        clock = datetime.now(timezone.utc)
+        notes = normalize_notes(snapshot, plan, [
+            {**row, "subject": isin, "policy_fingerprint": policy_fingerprint}
+            for row in rows
+        ], now=clock)
+        # Multiple distinct notes at the same locator can describe one attempt.
+        # Deduplicate that projection without discarding any normalized note.
+        keys = ("check_code", "source", "outcome", "reference", "locator", "observed_at")
+        attempts = {}
+        for note in notes["notes"]:
+            key = tuple(note[k] for k in keys)
+            attempts[key] = {k: note[k] for k in (*keys, "subject", "policy_fingerprint")}
+        progress = review_routed_progress(snapshot, plan, list(attempts.values()), now=clock)
+    except (ValueError, TypeError, OverflowError):
+        return {"status": "INVALID_OBSERVATION_BATCH"}
+    # These are reported observations, not independently validated facts.
+    return {
+        "status": "REVIEW_REQUIRED", "isin": isin,
+        "policy_fingerprint": policy_fingerprint,
+        "persisted": False, "verified_facts": 0,
+        "unique_notes": notes["unique_notes"],
+        "exact_duplicates": notes["exact_duplicates"],
+        "notes": notes["notes"],
+        "research_progress": progress,
+    }

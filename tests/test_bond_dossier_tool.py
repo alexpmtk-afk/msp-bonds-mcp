@@ -171,5 +171,77 @@ class DossierToolTests(unittest.TestCase):
                 build_document_requirements(invalid)
 
 
+class ObservationExchangeTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        self.json = json
+        self.snapshot = sample_snapshot()
+        self.env = patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.reader = patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",
+                            return_value=self.snapshot)
+        self.reader.start()
+        self.addCleanup(self.reader.stop)
+
+    def row(self, **changes):
+        return dict({"check_code": "financial_statements", "source": "ФНС — БФО",
+                     "outcome": "EVIDENCE_REPORTED", "reference": "fixture",
+                     "locator": "section A", "reported_text": "synthetic note",
+                     "observed_at": "2026-01-01T00:00:00+00:00"}, **changes)
+
+    def call(self, rows, fingerprint="synthetic-policy"):
+        from msp_bonds_mcp.core.bond_dossier import review_bond_observations
+        return review_bond_observations("RU000A10FGE6", fingerprint, self.json.dumps(rows))
+
+    def test_batch_and_duplicate(self):
+        r = self.call([self.row(), self.row()])
+        self.assertEqual(r["status"], "REVIEW_REQUIRED")
+        self.assertEqual(r["unique_notes"], 1)
+        self.assertEqual(r["exact_duplicates"], 1)
+        self.assertEqual(r["research_progress"]["reported_checks"], 1)
+        self.assertEqual(r["verified_facts"], 0)
+        self.assertFalse(r["persisted"])
+
+    def test_multiple_notes_preserve_one_attempt(self):
+        r = self.call([self.row(), self.row(reported_text="second observation")])
+        self.assertEqual(r["unique_notes"], 2)
+        check = next(c for c in r["research_progress"]["checks"]
+                     if c["code"] == "financial_statements")
+        self.assertEqual(len(check["attempts"]), 1)
+
+    def test_gap_and_conflict_remain_visible(self):
+        r = self.call([self.row(outcome="SOURCE_UNAVAILABLE"),
+                       self.row(outcome="CONFLICT_REPORTED")])
+        check = next(c for c in r["research_progress"]["checks"]
+                     if c["code"] == "financial_statements")
+        self.assertEqual(check["state"], "CONFLICT_REPORTED")
+        self.assertFalse(check["verified"])
+
+    def test_stale_policy(self):
+        self.assertEqual(self.call([], "old")["status"], "POLICY_CHANGED")
+
+    def test_invalid_input_no_read(self):
+        from msp_bonds_mcp.core.bond_dossier import review_bond_observations
+        for raw in ('[{"x":1,"x":2}]', '[NaN]', '{}', '['*10000, ' '*128001):
+            self.assertEqual(review_bond_observations("RU000A10FGE6", "synthetic-policy", raw)["status"],
+                             "INVALID_OBSERVATION_REQUEST")
+        self.assertEqual(self.call([self.row(verified=True)])["status"], "INVALID_OBSERVATION_REQUEST")
+        self.assertEqual(self.call([self.row()]*101)["status"], "INVALID_OBSERVATION_REQUEST")
+        # Invalid payloads do not touch the policy reader.
+        from msp_bonds_bond_search.google_source import load_from_existing_workspace
+        load_from_existing_workspace.assert_not_called()
+
+    def test_unrelated_source_and_outcome(self):
+        for row in (self.row(source="Smart-Lab"), self.row(outcome="VERIFIED")):
+            self.assertEqual(self.call([row])["status"], "INVALID_OBSERVATION_BATCH")
+
+    def test_empty_batch_and_no_market_request(self):
+        with patch("msp_bonds_bond_search.discovery.lookup_moex_isin") as lookup:
+            r = self.call([])
+        self.assertEqual(len(r["research_progress"]["not_started"]), 27)
+        lookup.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
