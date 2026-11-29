@@ -16,7 +16,10 @@ def sample_snapshot(rule_count=97):
                  for group in groups for name in EVIDENCE_ROUTES[group])
     names.update("extra-registered-source-" + str(i) for i in range(26 - len(names)))
     return SimpleNamespace(
-        rules=[SimpleNamespace(rule_id=n, status="ДЕЙСТВУЕТ") for n in range(1, rule_count + 1)],
+        rules=[SimpleNamespace(rule_id=n, status="ДЕЙСТВУЕТ",
+                               topic="synthetic topic", requirement="synthetic requirement",
+                               procedure="synthetic procedure", reference="synthetic reference",
+                               note="synthetic note") for n in range(1, rule_count + 1)],
         resources=[SimpleNamespace(name=n, url="https://example.invalid/",
                                    purpose="synthetic purpose", procedure="synthetic procedure",
                                    status="synthetic status") for n in sorted(names)],
@@ -134,6 +137,38 @@ class DossierToolTests(unittest.TestCase):
             p = analyze_bond("RU000A10FGE6")
         self.assertEqual(p["status"], "POLICY_UNAVAILABLE_OR_INVALID")
         self.assertNotIn("private details", repr(p))
+
+    def test_document_guidance_and_suggested_review_order(self):
+        p = build_plan(sample_snapshot())
+        codes = [c["code"] for c in p["checks"]]
+        order = p["suggested_review_order"]
+        self.assertEqual(set(order), set(codes))
+        self.assertEqual(len(order), 27)
+        for c in p["checks"]:
+            g = c["document_guidance"]
+            self.assertTrue(g["document_candidates"])
+            self.assertTrue(g["inspection_topics"])
+            self.assertEqual(g["status"], "GUIDANCE_ONLY_NOT_VERIFIED")
+            self.assertTrue(all(order.index(dep) < order.index(c["code"])
+                                for dep in g["review_after"]))
+        self.assertEqual(order[-1], "risk_conclusion")
+        self.assertIn("reporting_period_if_applicable", p["observation_metadata"])
+
+    def test_detailed_rules_are_current_catalog_values(self):
+        s = sample_snapshot()
+        s.rules[17].procedure = "changed synthetic procedure"
+        p = build_plan(s, include_ledger=True)
+        row = next(r for r in p["rule_ledger"] if r["id"] == 18)
+        self.assertEqual(row["registry_procedure"], "changed synthetic procedure")
+        self.assertEqual(row["scope"], "MAPPED_NOT_EXECUTED")
+        self.assertNotIn("rule_ledger", build_plan(s))
+
+    def test_guidance_rejects_incomplete_or_duplicate_checks(self):
+        from msp_bonds_bond_search.research_requirements import build_document_requirements
+        codes = [code for code, _, _ in CHECKS]
+        for invalid in (codes[:-1], codes + [codes[0]], codes[:-1] + ["unknown"]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "CHECK_MISMATCH"):
+                build_document_requirements(invalid)
 
 
 if __name__ == "__main__":

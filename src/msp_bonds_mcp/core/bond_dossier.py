@@ -114,11 +114,16 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
     ]
     routing = build_research_routes(snapshot, {**result, "source_ledger": source_ledger})
     route_by_code = {row["code"]: row for row in routing["routes"]}
+    from msp_bonds_bond_search.research_requirements import build_document_requirements
+    requirements = build_document_requirements(route_by_code)
     for check in result["checks"]:
         route = route_by_code[check["code"]]
         check.update(scope=route["scope"], route_status=route["status"],
                      route_sources=[p["source"] for p in route["providers"]],
-                     missing_alternatives=route["missing_alternatives"])
+                     missing_alternatives=route["missing_alternatives"],
+                     document_guidance=requirements["guidance"][check["code"]])
+    result["suggested_review_order"] = requirements["suggested_review_order"]
+    result["observation_metadata"] = requirements["observation_metadata"]
     result["routing_summary"] = {
         "status": routing["status"],
         "policy_fingerprint": routing["policy_fingerprint"],
@@ -132,8 +137,14 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
                 row["code"] for row in routing["routes"]
                 if any(p["source"] == source["source"] for p in row["providers"])
             ]
+        rules_by_id = {r.rule_id: r for r in snapshot.rules}
         result["rule_ledger"] = [
-            {"id": n, "policy_status": next(r.status for r in snapshot.rules if r.rule_id == n),
+            {"id": n, "policy_status": rules_by_id[n].status,
+             "registry_topic": rules_by_id[n].topic,
+             "registry_requirement": rules_by_id[n].requirement,
+             "registry_procedure": rules_by_id[n].procedure,
+             "registry_reference": rules_by_id[n].reference,
+             "registry_note": rules_by_id[n].note,
              "scope": "CONTEXT_OR_DEVELOPMENT" if n in CONTEXT_ONLY else "MAPPED_NOT_EXECUTED",
              "planned_checks": cover.get(n, [])}
             for n in ids
