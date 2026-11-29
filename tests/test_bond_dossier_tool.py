@@ -9,11 +9,17 @@ from msp_bonds_mcp.core.bond_dossier import CHECKS, build_plan, analyze_bond, va
 
 
 def sample_snapshot(rule_count=97):
+    from msp_bonds_bond_search.routes import EVIDENCE_ROUTES
+    from msp_bonds_bond_search.research_routes import _FIELDS
     names = {name for _, name, _ in CHECKS}
+    names.update(name for _, groups in _FIELDS.values()
+                 for group in groups for name in EVIDENCE_ROUTES[group])
     names.update("extra-registered-source-" + str(i) for i in range(26 - len(names)))
     return SimpleNamespace(
         rules=[SimpleNamespace(rule_id=n, status="ДЕЙСТВУЕТ") for n in range(1, rule_count + 1)],
-        resources=[SimpleNamespace(name=n) for n in sorted(names)],
+        resources=[SimpleNamespace(name=n, url="https://example.invalid/",
+                                   purpose="synthetic purpose", procedure="synthetic procedure",
+                                   status="synthetic status") for n in sorted(names)],
         fingerprint="synthetic-policy",
         fetched_at=datetime.now(timezone.utc),
         assert_fresh=lambda: None,
@@ -72,6 +78,62 @@ class DossierToolTests(unittest.TestCase):
         with patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}):
             result = analyze_bond("RU000A10FGE6")
         self.assertEqual(result["status"], "POLICY_UNAVAILABLE_OR_INVALID")
+
+    def test_compact_plan_returns_all_routes_without_full_ledger(self):
+        p = build_plan(sample_snapshot())
+        self.assertEqual(p["routing_summary"]["routed_checks"], 27)
+        self.assertNotIn("research_routes", p)
+        self.assertNotIn("source_ledger", p)
+        self.assertTrue(all(c["route_sources"][0] == c["planned_source"]
+                            for c in p["checks"]))
+        self.assertTrue(all(c["route_status"] == "ROUTE_ONLY_NOT_VERIFIED"
+                            and not c["primary_evidence_verified"] for c in p["checks"]))
+
+    def test_full_plan_preserves_alternatives_and_source_ledger(self):
+        p = build_plan(sample_snapshot(), include_ledger=True)
+        self.assertEqual(p["research_routes"]["policy_fingerprint"], "synthetic-policy")
+        self.assertEqual(len(p["research_routes"]["routes"]), 27)
+        ratings = next(c for c in p["checks"] if c["code"] == "issue_rating")
+        self.assertIn("АКРА", ratings["route_sources"])
+        source = next(r for r in p["source_ledger"] if r["source"] == "АКРА")
+        self.assertIn("issue_rating", source["routed_checks"])
+        self.assertEqual(source["status"], "NOT_QUERIED")
+
+    def test_missing_alternative_remains_visible(self):
+        s = sample_snapshot()
+        s.resources = [r for r in s.resources if r.name != "НРА"]
+        s.resources.append(SimpleNamespace(name="replacement", url="https://example.invalid/",
+                                           purpose="synthetic", procedure="", status="synthetic"))
+        p = build_plan(s)
+        self.assertIn("НРА", next(c for c in p["checks"]
+                                   if c["code"] == "issue_rating")["missing_alternatives"])
+
+    def test_analyze_initial_progress_no_market_fetch(self):
+        with patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}), \
+                patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",
+                      return_value=sample_snapshot()), \
+                patch("msp_bonds_bond_search.discovery.lookup_moex_isin") as lookup:
+            for full in (False, True):
+                p = analyze_bond("RU000A10FGE6", include_ledger=full)
+                self.assertEqual(p["status"], "RESEARCH_NOT_COMPLETED")
+                self.assertEqual(p["research_progress"]["reported_checks"], 0)
+                self.assertEqual(p["research_progress"]["verified_checks"], 0)
+                self.assertEqual(len(p["research_progress"]["not_started"]), 27)
+                self.assertEqual("research_routes" in p, full)
+                self.assertEqual("rule_ledger" in p, full)
+                self.assertEqual(p["recommendation"], "NONE")
+                self.assertEqual(p["moex_lookup"]["status"], "NOT_REQUESTED")
+            lookup.assert_not_called()
+
+    def test_routing_failure_is_not_reported_as_success(self):
+        with patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}), \
+                patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",
+                      return_value=sample_snapshot()), \
+                patch("msp_bonds_bond_search.research_routes.build_research_routes",
+                      side_effect=ValueError("private details")):
+            p = analyze_bond("RU000A10FGE6")
+        self.assertEqual(p["status"], "POLICY_UNAVAILABLE_OR_INVALID")
+        self.assertNotIn("private details", repr(p))
 
 
 if __name__ == "__main__":

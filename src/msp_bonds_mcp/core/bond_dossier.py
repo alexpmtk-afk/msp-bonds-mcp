@@ -7,7 +7,6 @@ the existing authorized Google Workspace component; no new OAuth is created.
 from __future__ import annotations
 
 import os
-from collections import Counter
 from datetime import datetime, timezone
 
 # Public routing metadata ONLY; no private portfolio or rating thresholds.
@@ -106,18 +105,40 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
             "A source URL or a successful ISIN lookup is not evidence of issuer solvency.",
         ],
     }
+    # Construct routes from the current server-side catalog, not client input.
+    from msp_bonds_bond_search.research_routes import build_research_routes
+    source_ledger = [
+        {"source": s.name, "status": "NOT_QUERIED",
+         "related_checks": [code for code, name, _ in CHECKS if name == s.name]}
+        for s in snapshot.resources
+    ]
+    routing = build_research_routes(snapshot, {**result, "source_ledger": source_ledger})
+    route_by_code = {row["code"]: row for row in routing["routes"]}
+    for check in result["checks"]:
+        route = route_by_code[check["code"]]
+        check.update(scope=route["scope"], route_status=route["status"],
+                     route_sources=[p["source"] for p in route["providers"]],
+                     missing_alternatives=route["missing_alternatives"])
+    result["routing_summary"] = {
+        "status": routing["status"],
+        "policy_fingerprint": routing["policy_fingerprint"],
+        "routed_checks": len(routing["routes"]),
+        "unrouted_sources": routing["registry_sources_not_routed"],
+    }
     if include_ledger:
+        result["research_routes"] = routing
+        for source in source_ledger:
+            source["routed_checks"] = [
+                row["code"] for row in routing["routes"]
+                if any(p["source"] == source["source"] for p in row["providers"])
+            ]
         result["rule_ledger"] = [
             {"id": n, "policy_status": next(r.status for r in snapshot.rules if r.rule_id == n),
              "scope": "CONTEXT_OR_DEVELOPMENT" if n in CONTEXT_ONLY else "MAPPED_NOT_EXECUTED",
              "planned_checks": cover.get(n, [])}
             for n in ids
         ]
-        result["source_ledger"] = [
-            {"source": s.name, "status": "NOT_QUERIED",
-             "related_checks": [code for code, name, _ in CHECKS if name == s.name]}
-            for s in snapshot.resources
-        ]
+        result["source_ledger"] = source_ledger
     return result
 
 
@@ -137,7 +158,22 @@ def analyze_bond(isin: str, *, check_moex: bool = False, include_ledger: bool = 
     try:
         from msp_bonds_bond_search.google_source import load_from_existing_workspace
         snapshot = load_from_existing_workspace(sheet_id)
-        report = build_plan(snapshot, include_ledger=include_ledger)
+        # Internal full plan is needed by the routed review; compact callers
+        # still receive only the lightweight routing fields.
+        report = build_plan(snapshot, include_ledger=True)
+        report["isin"] = isin
+        from msp_bonds_bond_search.research_routes import review_routed_progress
+        progress = review_routed_progress(snapshot, report, [])
+        report["research_progress"] = {
+            "status": progress["status"],
+            "total_checks": progress["total_checks"],
+            "reported_checks": progress["reported_checks"],
+            "verified_checks": progress["verified_checks"],
+            "not_started": progress["not_started"],
+        }
+        if not include_ledger:
+            for key in ("rule_ledger", "source_ledger", "research_routes"):
+                del report[key]
     except Exception:
         # Never expose account identifiers, API responses, tokens or private paths.
         return {"status": "POLICY_UNAVAILABLE_OR_INVALID", "recommendation": "NONE"}
