@@ -14,7 +14,7 @@
 
 Локальная проверка MCP через stdio подтвердила 18 инструментов и совпадение имён и входных схем с локальной фикстурой. Она не читала учётные данные и не обращалась к Google. Живой users.getProfile в этой задаче не повторялся; поиск писем и чтение вложений не выполнялись.
 
-Локальный HOME и публичная ветка — разные состояния: публичный main содержит 17 инструментов на основе своего текущего кода. Успех Gmail API владельца не является самостоятельным доказательством регистрации соответствующих инструментов в любом снимке исходников.
+На 21.11 локальный HOME и публичная ветка представляли разные снимки; публичный main тогда содержал 17 инструментов. Успех Gmail API владельца не является самостоятельным доказательством регистрации соответствующих инструментов в любом снимке исходников.
 
 ## Целевая схема исследования облигаций — согласована 24.11.2026
 
@@ -23,9 +23,9 @@ MCP выполняет предварительный поиск по утвер
 
 Основной публичный коммит 846b762753ab01573f51ea8a71b62ac39ffb305f от 16.11.2026 содержит общий MCP-код и компоненты Google Workspace и VTB reports. PR №1 с техническими исходниками объединён.
 
-PR №5 добавил в main отдельный компонент Telegram и инструмент send_telegram_notification. На публичной ветке это 17 инструментов: прежние 16 и отдельный инструмент Telegram. Наличие исходников не подтверждает настройку локального токена или реальную доставку уведомления.
+PR №5 добавил в main отдельный компонент Telegram и инструмент send_telegram_notification. На тот момент публичная ветка содержала 17 инструментов: прежние 16 и отдельный инструмент Telegram. Наличие исходников не подтверждает настройку локального токена или реальную доставку уведомления.
 
-В main также есть базовый компонент bond_search 0.1.0 для чтения переданного снимка правил и ограниченного поиска кандидатов. Полная оценка рисков и торговые операции не реализованы. PR №4, №7, №9 и №10 остаются отдельными открытыми запросами на изменения. PR №12 содержит отдельный кандидат на интеграцию проверенного снимка, полезных тестов и обновлённых инструкций; в main ничего не объединено.
+Исторически в main был базовый компонент bond_search 0.1.0. Актуальный состав — интеграция PR №12, см. ниже. Полная сквозная оценка рисков и торговые операции не реализованы.
 
 Компоненты используют общее ядро и одну stdio-точку запуска. Отдельный сервер bond_search и автономные торговые функции не создавались.
 
@@ -35,6 +35,8 @@ PR №5 добавил в main отдельный компонент Telegram и
 
 Секреты, токены, личные конфигурации HOME, финансовые документы, резервные копии и временные данные не должны попадать в этот репозиторий. Подробная процедура авторизации и безопасного профиля Gmail описана в components/google_workspace/docs/GMAIL_OAUTH_SETUP.md.
 
-## HOME status — 28.11.2026 (separate from public main)
+## HOME status — 28.11.2026 (deployment history)
 
-The VTB recovery extension was installed on HOME after 144 VTB and 35 Google tests passed. Live client discovery confirmed 26 tools. The three new recovery tools expose queue status, bounded evidence-based reconciliation, and private archive metadata refresh. Full mail scan and registry verification succeeded without cloud writes; the first new real report remains necessary for end-to-end acceptance. Local owner approval and the disabled-by-default write gate remain unchanged. Sanitized recovery source and verified installation packages are archived in PRIVATE. A sanitized source snapshot is under review in PR #12 and is not merged into main. Do not treat public main or the PR #12 snapshot as a new HOME deployment.
+The VTB recovery extension was installed on HOME after 144 VTB and 35 Google tests passed. Live client discovery confirmed 26 tools. The three new recovery tools expose queue status, bounded evidence-based reconciliation, and private archive metadata refresh. Full mail scan and registry verification succeeded without cloud writes; the first new real report remains necessary for end-to-end acceptance. Local owner approval and the disabled-by-default write gate remain unchanged. Sanitized recovery source and verified installation packages are archived in PRIVATE. The sanitized source snapshot was subsequently merged in PR #12 on 29.11.2026. Do not treat public main or the PR #12 snapshot as a new HOME deployment.
+
+АКТУАЛЬНО — 29.11.2026: PR №12 объединён с main (2514f4ae7391953499a60c5d9078edf052573ebd). Проверено полное совпадение дерева с прошедшим Windows CI коммитом 14cc78932d6c1ee46a4fd5e7c6c3666d52c5c077: 402/402 тестов, 26 инструментов; PR №4, №7, №9 и №10 закрыты как замещённые интеграцией, без отдельного слияния, ветки сохранены. HOME не переустанавливался; обезличенный PUBLIC не является побайтовой копией личной конфигурации. Реальная загрузка нового отчёта ВТБ и полная сквозная приёмка аналитической схемы ещё не выполнены. Следующий этап — согласование схемы извлечения и структурирования данных отчётов, без изменения оригиналов.
