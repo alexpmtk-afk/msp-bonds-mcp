@@ -9,11 +9,12 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .observation_store import initialize_store, read_notes
+from .observation_store import initialize_store, read_notes, storage_status, save_approved_batch, approve_exact_batch
 
 APPROVED_ROOT = r"C:\MCP-HOME\msp-bonds-research-data"
 DB_NAME = "research.sqlite"
 ENABLE_ENV = "MSP_BONDS_RESEARCH_READ_ENABLED"
+WRITE_ENV = "MSP_BONDS_RESEARCH_WRITE_ENABLED"
 
 
 def _check_path(path, *, allow_missing_leaf=False):
@@ -40,14 +41,19 @@ def _root():
 
 
 @contextmanager
-def _open_existing(root):
+def _open_existing(root, *, writable=False):
     path = root / DB_NAME
     _check_path(path)
     if not path.is_file():
         raise ValueError("RESEARCH_STORE_NOT_FILE")
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    # Refuse reparse points on existing SQLite sidecars as well.
+    for suffix in ("-journal", "-wal", "-shm"):
+        _check_path(path.with_name(path.name + suffix), allow_missing_leaf=True)
+    db = sqlite3.connect(path.as_uri() + ("?mode=rw" if writable else "?mode=ro"),
+                         uri=True, timeout=5)
     try:
-        db.execute("PRAGMA query_only = ON")
+        if not writable:
+            db.execute("PRAGMA query_only = ON")
         db.execute("PRAGMA trusted_schema = OFF")
         yield db
     finally:
@@ -63,6 +69,39 @@ def read_local_notes(snapshot, plan, *, after_id="", limit=100, now=None):
     except (ValueError, OSError, sqlite3.Error):
         # Do not return paths, payloads or SQLite diagnostics on failure.
         return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED"}
+
+
+def local_storage_status():
+    if os.environ.get(ENABLE_ENV) != "1":
+        return {"status": "RESEARCH_STORE_READ_DISABLED"}
+    try:
+        import shutil
+        root = _root()
+        with _open_existing(root) as db:
+            result = storage_status(db)
+        result["volume_free_bytes"] = shutil.disk_usage(root).free
+        return result
+    except (ValueError, OSError, sqlite3.Error):
+        return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED"}
+
+
+def write_local_notes(snapshot, plan, notes, *, now=None):
+    if os.environ.get(WRITE_ENV) != "1":
+        return {"status": "RESEARCH_STORE_WRITE_DISABLED", "persisted": False}
+    try:
+        with _open_existing(_root(), writable=True) as db:
+            return save_approved_batch(db, snapshot, plan, notes, now=now)
+    except (ValueError, OSError, sqlite3.Error):
+        return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED", "persisted": False}
+
+
+def approve_local_request(isin, fingerprint, observations_json):
+    """Only the local operator may invoke this interactive function."""
+    import json
+    from msp_bonds_mcp.core.bond_dossier import review_bond_observations
+    result = review_bond_observations(isin, fingerprint, observations_json,
+                                      _local_approval=True)
+    return result
 
 
 def initialize_local_store():
@@ -87,10 +126,25 @@ def initialize_local_store():
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Local research store initialization")
-    parser.add_argument("--initialize", action="store_true", required=True)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--initialize", action="store_true")
+    actions.add_argument("--approve-request", action="store_true")
     parser.add_argument("--confirm-local-approval", action="store_true", required=True)
-    parser.parse_args()
+    args = parser.parse_args()
     try:
-        print(initialize_local_store()["status"])
-    except (ValueError, OSError, sqlite3.Error):
-        raise SystemExit("RESEARCH_STORE_INITIALIZATION_FAILED") from None
+        if args.initialize:
+            print(initialize_local_store()["status"])
+        else:
+            # The request is pasted locally, not loaded from caller-chosen paths.
+            import json
+            raw = input("Paste exact request JSON (one line): ")
+            if len(raw) > 140000:
+                raise ValueError("REQUEST_TOO_LARGE")
+            request = json.loads(raw)
+            if set(request) != {"isin", "policy_fingerprint", "observations_json"}:
+                raise ValueError("INVALID_REQUEST")
+            result = approve_local_request(request["isin"], request["policy_fingerprint"],
+                                           request["observations_json"])
+            print(result["status"])
+    except (ValueError, TypeError, EOFError, OSError, sqlite3.Error):
+        raise SystemExit("RESEARCH_STORE_LOCAL_ACTION_FAILED") from None

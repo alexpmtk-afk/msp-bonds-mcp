@@ -289,6 +289,20 @@ def bond_read_observations(isin: str, policy_fingerprint: str, after_id: str = "
 
 
 @mcp.tool()
+def bond_save_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Append an exact separately locally approved batch of unverified observations."""
+    from .bond_dossier import save_bond_observations
+    return _safe(save_bond_observations, isin, policy_fingerprint, observations_json)
+
+
+@mcp.tool()
+def bond_research_store_status() -> dict:
+    """Read local research database page accounting and free volume space; no cleanup."""
+    from msp_bonds_bond_search.observation_runtime import local_storage_status
+    return _safe(local_storage_status)
+
+
+@mcp.tool()
 def bond_search(max_items: int = 100, spreadsheet_id: str = "", fetch_all: bool = False) -> dict:
     """Explicitly requested read-only Smart-Lab listing screen; never writes portfolio data.
 

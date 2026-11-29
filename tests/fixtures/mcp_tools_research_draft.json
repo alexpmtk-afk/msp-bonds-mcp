@@ -57,6 +57,14 @@
     }
   },
   {
+    "name": "bond_research_store_status",
+    "inputSchema": {
+      "properties": {},
+      "title": "bond_research_store_statusArguments",
+      "type": "object"
+    }
+  },
+  {
     "name": "bond_review_observations",
     "inputSchema": {
       "properties": {
@@ -80,6 +88,32 @@
       ],
       "type": "object",
       "title": "bond_review_observationsArguments"
+    }
+  },
+  {
+    "name": "bond_save_observations",
+    "inputSchema": {
+      "properties": {
+        "isin": {
+          "title": "Isin",
+          "type": "string"
+        },
+        "policy_fingerprint": {
+          "title": "Policy Fingerprint",
+          "type": "string"
+        },
+        "observations_json": {
+          "title": "Observations Json",
+          "type": "string"
+        }
+      },
+      "required": [
+        "isin",
+        "policy_fingerprint",
+        "observations_json"
+      ],
+      "type": "object",
+      "title": "bond_save_observationsArguments"
     }
   },
   {

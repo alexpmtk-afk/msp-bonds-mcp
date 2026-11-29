@@ -225,7 +225,8 @@ def analyze_bond(isin: str, *, check_moex: bool = False, include_ledger: bool = 
     return report
 
 
-def review_bond_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+def review_bond_observations(isin: str, policy_fingerprint: str, observations_json: str,
+                             *, _write=False, _local_approval=False) -> dict:
     """Read-only validation of a bounded caller-reported batch; no persistence."""
     import json
     from msp_bonds_bond_search.observation_record import normalize_notes
@@ -294,6 +295,27 @@ def review_bond_observations(isin: str, policy_fingerprint: str, observations_js
         progress = review_routed_progress(snapshot, plan, list(attempts.values()), now=clock)
     except (ValueError, TypeError, OverflowError):
         return {"status": "INVALID_OBSERVATION_BATCH"}
+    if _write or _local_approval:
+        if not notes["notes"]:
+            return {"status": "INVALID_OBSERVATION_BATCH", "persisted": False}
+        from msp_bonds_bond_search.observation_runtime import (
+            WRITE_ENV, _root, _open_existing, write_local_notes,
+        )
+        from msp_bonds_bond_search.observation_store import approve_exact_batch, batch_digest
+        if _write:
+            return write_local_notes(snapshot, plan, notes["notes"], now=clock)
+        # This branch is reachable only by the local CLI, not by an MCP parameter.
+        # Escape control characters in displayed untrusted text.
+        print(json.dumps(notes["notes"], ensure_ascii=True, indent=2))
+        print("Exact batch digest:", batch_digest(notes))
+        if input("Type APPROVE to allow one exact local note batch: ") != "APPROVE":
+            return {"status": "LOCAL_APPROVAL_DECLINED"}
+        import sqlite3
+        try:
+            with _open_existing(_root(), writable=True) as db:
+                return approve_exact_batch(db, snapshot, plan, notes["notes"])
+        except (ValueError, OSError, sqlite3.Error):
+            return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED"}
     # These are reported observations, not independently validated facts.
     return {
         "status": "REVIEW_REQUIRED", "isin": isin,
@@ -332,3 +354,11 @@ def read_bond_observations(isin: str, policy_fingerprint: str, after_id: str = "
     if snapshot.fingerprint != policy_fingerprint:
         return {"status": "POLICY_CHANGED", "refresh_plan": True}
     return read_local_notes(snapshot, plan, after_id=after_id, limit=limit)
+
+
+def save_bond_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Append only an exact locally approved batch; no implicit approval."""
+    from msp_bonds_bond_search.observation_runtime import WRITE_ENV
+    if os.environ.get(WRITE_ENV) != "1":
+        return {"status": "RESEARCH_STORE_WRITE_DISABLED", "persisted": False}
+    return review_bond_observations(isin, policy_fingerprint, observations_json, _write=True)

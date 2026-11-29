@@ -4,6 +4,8 @@ Requires an explicitly supplied dedicated SQLite connection. No path discovery,
 network access, automatic creation on HOME, or MCP write registration.
 """
 import json
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import re
 import sqlite3
 
@@ -11,7 +13,7 @@ from .observation_record import normalize_notes
 
 MAX_BATCH = 100
 MAX_PAGE = 100
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _FIELDS = ("subject", "policy_fingerprint", "check_code", "source", "outcome",
            "reference", "locator", "reported_text", "observed_at", "review_by")
 
@@ -40,7 +42,7 @@ def initialize_store(db):
         tables = {r[0] for r in db.execute(
             "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') "
             "AND name NOT LIKE 'sqlite_%'")}
-        if version == _SCHEMA_VERSION and tables == {"research_notes_v1"}:
+        if version == _SCHEMA_VERSION and tables == {"research_notes_v1", "research_write_approvals"}:
             db.commit()
             return
         if version != 0 or tables:
@@ -55,7 +57,14 @@ def initialize_store(db):
         """)
         db.execute("CREATE INDEX notes_by_context ON research_notes_v1"
                    "(subject, policy_fingerprint, note_id)")
-        db.execute("PRAGMA user_version = 1")
+        db.execute("""
+            CREATE TABLE research_write_approvals (
+                digest TEXT PRIMARY KEY NOT NULL,
+                expires_at TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('APPROVED','CONSUMED'))
+            )
+        """)
+        db.execute("PRAGMA user_version = 2")
         db.commit()
     except BaseException:
         db.rollback()
@@ -68,37 +77,115 @@ def _payload(note):
                       ensure_ascii=False, separators=(",", ":"))
 
 
-def save_notes(db, snapshot, plan, notes, *, now=None):
-    """Append normalized notes atomically; exact repeats are idempotent."""
-    _ready(db)
+def _insert_notes(db, normalized):
+    """Internal transaction body; caller owns transaction."""
+    added, existing = 0, 0
+    for note in normalized["notes"]:
+        key, payload = note["note_id"], _payload(note)
+        previous = db.execute(
+            "SELECT subject, policy_fingerprint, payload FROM research_notes_v1 "
+            "WHERE note_id=?", (key,)).fetchone()
+        if previous is not None:
+            if tuple(previous) != (note["subject"], note["policy_fingerprint"], payload):
+                raise ValueError("STORED_NOTE_CONFLICT")
+            existing += 1
+            continue
+        db.execute(
+            "INSERT INTO research_notes_v1(note_id, subject, policy_fingerprint, payload) "
+            "VALUES (?,?,?,?)",
+            (key, note["subject"], note["policy_fingerprint"], payload))
+        added += 1
+    return {"status": "REPORTED_NOTES_STORED", "inserted": added,
+            "already_present": existing, "batch_duplicates": normalized["exact_duplicates"],
+            "verified_facts": 0}
+
+
+def _normalized_batch(snapshot, plan, notes, now):
     if not isinstance(notes, (list, tuple)) or len(notes) > MAX_BATCH:
         raise ValueError("INVALID_STORE_BATCH")
-    normalized = normalize_notes(snapshot, plan, notes, now=now)
-    added, existing = 0, 0
+    return normalize_notes(snapshot, plan, notes, now=now)
+
+
+def save_notes(db, snapshot, plan, notes, *, now=None):
+    """Internal helper for local tests; not registered as an MCP operation."""
+    _ready(db)
+    normalized = _normalized_batch(snapshot, plan, notes, now)
     db.execute("BEGIN IMMEDIATE")
     try:
-        for note in normalized["notes"]:
-            key, payload = note["note_id"], _payload(note)
-            previous = db.execute(
-                "SELECT subject, policy_fingerprint, payload FROM research_notes_v1 "
-                "WHERE note_id=?", (key,)).fetchone()
-            if previous is not None:
-                if tuple(previous) != (note["subject"], note["policy_fingerprint"], payload):
-                    raise ValueError("STORED_NOTE_CONFLICT")
-                existing += 1
-                continue
-            db.execute(
-                "INSERT INTO research_notes_v1(note_id, subject, policy_fingerprint, payload) "
-                "VALUES (?,?,?,?)",
-                (key, note["subject"], note["policy_fingerprint"], payload))
-            added += 1
+        result = _insert_notes(db, normalized)
+        db.commit()
+        return result
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _clock(now):
+    clock = datetime.now(timezone.utc) if now is None else now
+    if not isinstance(clock, datetime) or clock.utcoffset() is None:
+        raise ValueError("INVALID_CLOCK")
+    return clock.astimezone(timezone.utc)
+
+
+def batch_digest(normalized):
+    """Exact canonical payload set, including review hints and policy context."""
+    rows = sorted(_payload(n) for n in normalized["notes"])
+    if not rows:
+        raise ValueError("EMPTY_WRITE_BATCH")
+    return sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+                  .encode("utf-8")).hexdigest()
+
+
+def approve_exact_batch(db, snapshot, plan, notes, *, now=None):
+    """Internal local-only operation; interactive CLI must show exact batch first."""
+    _ready(db)
+    clock = _clock(now)
+    normalized = _normalized_batch(snapshot, plan, notes, clock)
+    digest = batch_digest(normalized)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        previous = db.execute("SELECT state FROM research_write_approvals WHERE digest=?",
+                              (digest,)).fetchone()
+        if previous is not None and previous[0] == "CONSUMED":
+            raise ValueError("APPROVAL_ALREADY_CONSUMED")
+        db.execute("""
+            INSERT INTO research_write_approvals(digest, expires_at, state)
+            VALUES (?, ?, 'APPROVED')
+            ON CONFLICT(digest) DO UPDATE SET expires_at=excluded.expires_at, state='APPROVED'
+        """, (digest, (clock + timedelta(minutes=30)).isoformat()))
         db.commit()
     except BaseException:
         db.rollback()
         raise
-    return {"status": "REPORTED_NOTES_STORED", "inserted": added,
-            "already_present": existing, "batch_duplicates": normalized["exact_duplicates"],
-            "verified_facts": 0}
+    return {"status": "APPROVED_LOCALLY", "batch_digest": digest}
+
+
+def save_approved_batch(db, snapshot, plan, notes, *, now=None):
+    """Consume exact local approval and insert notes in ONE transaction."""
+    _ready(db)
+    clock = _clock(now)
+    normalized = _normalized_batch(snapshot, plan, notes, clock)
+    digest = batch_digest(normalized)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        approval = db.execute("SELECT expires_at, state FROM research_write_approvals WHERE digest=?",
+                              (digest,)).fetchone()
+        if approval is None or approval[1] != "APPROVED":
+            db.rollback()
+            return {"status": "LOCAL_APPROVAL_REQUIRED", "persisted": False,
+                    "batch_digest": digest}
+        if datetime.fromisoformat(approval[0]) <= clock:
+            db.rollback()
+            return {"status": "LOCAL_APPROVAL_EXPIRED", "persisted": False,
+                    "batch_digest": digest}
+        result = _insert_notes(db, normalized)
+        db.execute("UPDATE research_write_approvals SET state='CONSUMED' WHERE digest=?",
+                   (digest,))
+        db.commit()
+        return {**result, "persisted": True, "batch_digest": digest}
+    except BaseException:
+        db.rollback()
+        raise
 
 
 def read_notes(db, snapshot, plan, *, after_id="", limit=100, now=None):
@@ -136,3 +223,13 @@ def read_notes(db, snapshot, plan, *, after_id="", limit=100, now=None):
     return {"status": "REVIEW_REQUIRED", "notes": notes,
             "has_more": has_more, "next_after_id": page[-1][0] if has_more else None,
             "verified_facts": 0}
+
+
+def storage_status(db):
+    """Physical page accounting only; no cleanup, full scan or row contents."""
+    _ready(db)
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    free = db.execute("PRAGMA freelist_count").fetchone()[0]
+    size = db.execute("PRAGMA page_size").fetchone()[0]
+    return {"status": "STORE_STATUS", "database_page_bytes": pages * size,
+            "reusable_page_bytes": free * size, "schema_version": _version(db)}
