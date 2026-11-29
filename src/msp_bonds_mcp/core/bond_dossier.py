@@ -304,3 +304,31 @@ def review_bond_observations(isin: str, policy_fingerprint: str, observations_js
         "notes": notes["notes"],
         "research_progress": progress,
     }
+
+
+def read_bond_observations(isin: str, policy_fingerprint: str, after_id: str = "", limit: int = 100) -> dict:
+    """Read a bounded page of reported notes from the locally enabled store."""
+    import re
+    if not valid_isin(isin):
+        return {"status": "INVALID_ISIN"}
+    if (not isinstance(policy_fingerprint, str) or not 0 < len(policy_fingerprint) <= 128
+            or type(limit) is not int or not 1 <= limit <= 100
+            or not isinstance(after_id, str)
+            or (after_id and not re.fullmatch(r"[0-9a-f]{64}", after_id))):
+        return {"status": "INVALID_OBSERVATION_REQUEST"}
+    from msp_bonds_bond_search.observation_runtime import ENABLE_ENV, read_local_notes
+    if os.environ.get(ENABLE_ENV) != "1":
+        return {"status": "RESEARCH_STORE_READ_DISABLED"}
+    sheet_id = os.environ.get("MSP_BONDS_POLICY_SPREADSHEET_ID", "").strip()
+    if not sheet_id:
+        return {"status": "NOT_CONFIGURED"}
+    try:
+        from msp_bonds_bond_search.google_source import load_from_existing_workspace
+        snapshot = load_from_existing_workspace(sheet_id)
+        plan = build_plan(snapshot, include_ledger=True)
+        plan["isin"] = isin
+    except Exception:
+        return {"status": "POLICY_UNAVAILABLE_OR_INVALID"}
+    if snapshot.fingerprint != policy_fingerprint:
+        return {"status": "POLICY_CHANGED", "refresh_plan": True}
+    return read_local_notes(snapshot, plan, after_id=after_id, limit=limit)

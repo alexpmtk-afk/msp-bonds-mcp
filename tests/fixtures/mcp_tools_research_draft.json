@@ -26,6 +26,37 @@
     }
   },
   {
+    "name": "bond_read_observations",
+    "inputSchema": {
+      "properties": {
+        "isin": {
+          "title": "Isin",
+          "type": "string"
+        },
+        "policy_fingerprint": {
+          "title": "Policy Fingerprint",
+          "type": "string"
+        },
+        "after_id": {
+          "default": "",
+          "title": "After Id",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "isin",
+        "policy_fingerprint"
+      ],
+      "type": "object",
+      "title": "bond_read_observationsArguments"
+    }
+  },
+  {
     "name": "bond_review_observations",
     "inputSchema": {
       "properties": {

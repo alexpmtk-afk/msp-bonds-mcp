@@ -282,6 +282,13 @@ def bond_review_observations(isin: str, policy_fingerprint: str, observations_js
 
 
 @mcp.tool()
+def bond_read_observations(isin: str, policy_fingerprint: str, after_id: str = "", limit: int = 100) -> dict:
+    """Read a bounded page of unverified research notes from the explicitly enabled local store."""
+    from .bond_dossier import read_bond_observations
+    return _safe(read_bond_observations, isin, policy_fingerprint, after_id=after_id, limit=limit)
+
+
+@mcp.tool()
 def bond_search(max_items: int = 100, spreadsheet_id: str = "", fetch_all: bool = False) -> dict:
     """Explicitly requested read-only Smart-Lab listing screen; never writes portfolio data.
 
