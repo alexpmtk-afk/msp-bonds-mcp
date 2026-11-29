@@ -9,7 +9,8 @@ $packages = @(
     $root,
     (Join-Path $root 'components/vtb_reports'),
     (Join-Path $root 'components/google_workspace'),
-    (Join-Path $root 'components/telegram')
+    (Join-Path $root 'components/telegram'),
+    (Join-Path $root 'components/bond_search')
 )
 foreach ($package in $packages) {
     & $python -m pip install --no-build-isolation --editable $package
@@ -17,4 +18,3 @@ foreach ($package in $packages) {
 }
 & $python -m pip check
 if ($LASTEXITCODE -ne 0) { throw 'Installed package requirements are inconsistent.' }
-

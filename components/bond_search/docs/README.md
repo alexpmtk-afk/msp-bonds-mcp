@@ -1,7 +1,6 @@
 # bond_search — read-only research component (v0.1.0)
 
-Status: **GitHub code skeleton only**. Not installed on HOME, not registered in
-the root MCP and not authorized for portfolio construction or trading.
+Status: PR #12 contains a sanitized HOME source snapshot for review. The snapshot's shared stdio server exposes 26 tools, including bond_search and bond_analyze. The PR is unmerged; no live market, Gmail, or Google API calls were made during this integration. No trading authorization.
 
 ## Objective
 
@@ -18,23 +17,14 @@ Research workflow (future stages):
    complete snapshot. Expired/unavailable policy **blocks discovery**.
 4. Initial discovery: Smart-Lab `https://smart-lab.ru/q/bonds/`. If unavailable
    or no parsable ISIN rows, fall back to public MOEX ISS bonds listing.
-5. Leads are research-only until independent verification of **all** applicable
-   requirements in the canonical rule sheet, including instrument identity,
-   issuer country, currency, credit rating, issuer finances, defaults,
-   legally complete coupon/redemption terms, current bid/ask, charges,
-   liquidity and existing holdings.
-6. Later: yield/cashflow calculation and side-by-side risk-adjusted comparison.
+5. Discovery returns preliminary leads using the authorized policy. A separate route planner provides applicable evidence checks, sources and unresolved facts without mass-prefetching documents.
+6. ChatGPT investigates the selected leads, reusing current verified issuer-level evidence and checking ISIN-specific terms separately. Targeted read-only adapters support individual evidence requests; a route is not evidence.
 7. Later: read-only portfolio budget simulation with actual holdings through a
    separately approved shared interface. No portfolio writes/trades by default.
 
-**Current implementation covers steps 2–4 only when the caller supplies the
-two authorized tab snapshots, and returns discovery-only leads.** It does not
-translate free-text policy into an executable full risk engine. No real
-securities were evaluated, and no live website calls were verified.
+**The PR #12 source snapshot covers the caller-supplied policy snapshot, preliminary discovery, evidence routing, and a read-only bond_analyze planning tool.** The planner lists checks and gaps; it does not collect every external item or produce a trading recommendation. It does not translate free-text into an executable policy. No real securities were evaluated and no live website requests were made during this integration.
 
-The `routes.py` planner now maps evidence needs to sources that actually exist in
- the live resource tab. Only discovery adapters for Smart-Lab and MOEX ISS are
- implemented; other routes are **plans**, not working website integrations.
+The routes planner maps evidence needs to sources present in a caller-provided resource snapshot. Only Smart-Lab and MOEX ISS discovery adapters are implemented; other routes are plans, not working website integrations.
 
 ## Source routing and required evidence (design)
 
@@ -81,18 +71,25 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 All tests use synthetic in-memory data and mock HTTP responses. No credentials
-or actual portfolio facts are included. Tests have **not** been executed on
-HOME as part of this commit.
+or actual portfolio facts are included. The PR #12 offline regression ran against an isolated source snapshot. It did not access the working HOME or live services.
 
+## PR #12 offline verification — 2026-11-29
+
+The combined offline regression discovered 402 tests: 400 passed and 2 symlink tests were skipped because the Windows environment did not permit the required symlink operation. The stdio contract test confirmed the 26 tool names and schemas from the source snapshot. No live market websites, Gmail, or Google APIs were called.
+
+Detailed feature history and capability limits: IMPLEMENTATION_STATUS_PUBLIC.md and PROVIDER_CAPABILITIES.md.
 ## Next implementation milestones
 
-- Review published code for fit with HOME Python and actual core contracts.
+- Revalidate the published snapshot against the current authorized policy and installed runtime before any deployment.
 - Test Smart-Lab HTML parser against permitted and current real responses;
   review source access terms and fallback behavior before enabling.
 - Implement field-level evidence record with per-value source, observation time,
   quote time, status and discrepancies.
 - Add machine-readable rule approval mapping, with owner sign-off. Do not
   silently execute natural-language historical or unapproved rules.
-- Implement secondary legally reliable providers by evidence type, credit
-  checks and cash-flow math, all with synthetic tests and explicit stops.
+- Implement targeted evidence providers and deterministic calculation helpers only as needed; ChatGPT performs substantive interpretation. Test route-only behavior, deduplication, provenance, freshness and honest early-stop states.
 - Coordinate the only existing MCP core's registration with its owner.
+
+## Approved target workflow — 2026-11-24
+
+MCP orchestrates preliminary discovery and evidence routing; the AI analyst performs substantive analysis. Do not automatically download every document for every candidate. Preserve verified evidence records (source, observation date, period, method, status) rather than bulk raw material; group by proven legal issuer identity, not name similarity. Missing evidence is not a negative fact. Stop only with an evidenced violation of an applicable mandatory rule or an explicit task boundary; record remaining checks. This describes a target design, not a completed installation. No portfolio writes or trades are implied.
