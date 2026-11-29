@@ -16,13 +16,16 @@
 
 Локальный HOME и публичная ветка — разные состояния: публичный main содержит 17 инструментов на основе своего текущего кода. Успех Gmail API владельца не является самостоятельным доказательством регистрации соответствующих инструментов в любом снимке исходников.
 
+## Целевая схема исследования облигаций — согласована 24.11.2026
+
+MCP выполняет предварительный поиск по утверждённой закрытой методике, составляет карту нужных проверок и источников и предоставляет данные только на чтение по запросу. ChatGPT оценивает доказательства и формирует заключение. Не загружать заранее документы по всем кандидатам. Повторно использовать только свежие проверенные сведения о юридически установленном эмитенте; условия каждого выпуска проверять отдельно. Сохранять происхождение доказательств, а не массовый архив документов. Недостающие данные означают неопределённость. Полная сквозная приёмка этой схемы остаётся отдельным этапом; автоматическая торговля и запись в портфель не подразумеваются.
 ## Состав публичного кода
 
 Основной публичный коммит 846b762753ab01573f51ea8a71b62ac39ffb305f от 16.11.2026 содержит общий MCP-код и компоненты Google Workspace и VTB reports. PR №1 с техническими исходниками объединён.
 
 PR №5 добавил в main отдельный компонент Telegram и инструмент send_telegram_notification. На публичной ветке это 17 инструментов: прежние 16 и отдельный инструмент Telegram. Наличие исходников не подтверждает настройку локального токена или реальную доставку уведомления.
 
-В main также есть базовый компонент bond_search 0.1.0 для чтения переданного снимка правил и ограниченного поиска кандидатов. Полная оценка рисков и торговые операции не реализованы. PR №4 с улучшенной проверкой MOEX, доказательств и статуса Workspace остаётся открытым черновиком; PR №7 также остаётся отдельным открытым черновиком. Их изменения не включены в main.
+В main также есть базовый компонент bond_search 0.1.0 для чтения переданного снимка правил и ограниченного поиска кандидатов. Полная оценка рисков и торговые операции не реализованы. PR №4, №7, №9 и №10 остаются отдельными открытыми запросами на изменения. PR №12 содержит отдельный кандидат на интеграцию проверенного снимка, полезных тестов и обновлённых инструкций; в main ничего не объединено.
 
 Компоненты используют общее ядро и одну stdio-точку запуска. Отдельный сервер bond_search и автономные торговые функции не создавались.
 
@@ -34,4 +37,4 @@ PR №5 добавил в main отдельный компонент Telegram и
 
 ## HOME status — 28.11.2026 (separate from public main)
 
-The VTB recovery extension was installed on HOME after 144 VTB and 35 Google tests passed. Live client discovery confirmed 26 tools. The three new recovery tools expose queue status, bounded evidence-based reconciliation, and private archive metadata refresh. Full mail scan and registry verification succeeded without cloud writes; the first new real report remains necessary for end-to-end acceptance. Local owner approval and the disabled-by-default write gate remain unchanged. Sanitized recovery source and verified installation packages are archived in PRIVATE, not merged into public main. Do not treat the public branch or a reconstructed snapshot as the deployed HOME version.
+The VTB recovery extension was installed on HOME after 144 VTB and 35 Google tests passed. Live client discovery confirmed 26 tools. The three new recovery tools expose queue status, bounded evidence-based reconciliation, and private archive metadata refresh. Full mail scan and registry verification succeeded without cloud writes; the first new real report remains necessary for end-to-end acceptance. Local owner approval and the disabled-by-default write gate remain unchanged. Sanitized recovery source and verified installation packages are archived in PRIVATE. A sanitized source snapshot is under review in PR #12 and is not merged into main. Do not treat public main or the PR #12 snapshot as a new HOME deployment.
