@@ -182,6 +182,24 @@ def analyze_bond(isin: str, *, check_moex: bool = False, include_ledger: bool = 
             "verified_checks": progress["verified_checks"],
             "not_started": progress["not_started"],
         }
+        # Storage coverage is distinct from the initial blank plan. Never
+        # report zero stored notes merely because the store is unavailable.
+        from msp_bonds_bond_search.observation_runtime import summarize_local_context
+        accumulated = summarize_local_context(snapshot, report)
+        report["stored_observation_coverage"] = accumulated
+        if accumulated.get("coverage_complete") is True:
+            report["research_progress"] = {
+                "status": "REVIEW_REQUIRED",
+                "scope": "CURRENT_CONTEXT_REPORTED_NOT_VERIFIED",
+                "total_checks": accumulated["total_checks"],
+                "reported_checks": accumulated["reported_checks"],
+                "verified_checks": 0,
+                "not_started": [c["code"] for c in accumulated["checks"]
+                                if c["state"] == "NOT_STARTED"],
+            }
+        else:
+            report["research_progress"]["scope"] = "INITIAL_PLAN_ONLY"
+            report["research_progress"]["stored_coverage_unknown"] = True
         if not include_ledger:
             for key in ("rule_ledger", "source_ledger", "research_routes"):
                 del report[key]

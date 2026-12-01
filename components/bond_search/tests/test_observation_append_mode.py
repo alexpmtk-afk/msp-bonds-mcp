@@ -77,6 +77,24 @@ class AppendModeTests(unittest.TestCase):
         with patch.dict(os.environ, {runtime.WRITE_ENV: "0"}):
             self.assertFalse(runtime.local_storage_status()["write_enabled"])
 
+    def test_local_summary_and_disabled_read(self):
+        self.write(row(), row(locator="B", outcome="CONFLICT_REPORTED"))
+        summary = runtime.summarize_local_context(self.snapshot, self.plan, now=NOW)
+        self.assertEqual(summary["total_notes"], 2)
+        self.assertEqual(summary["verified_checks"], 0)
+        self.assertTrue(summary["coverage_complete"])
+        with patch.dict(os.environ, {runtime.ENABLE_ENV: "0"}):
+            result = runtime.summarize_local_context(self.snapshot, self.plan, now=NOW)
+        self.assertFalse(result["coverage_complete"])
+        self.assertNotIn("total_notes", result)
+
+    def test_missing_database_summary_is_not_empty(self):
+        self.path.unlink()
+        result = runtime.summarize_local_context(self.snapshot, self.plan, now=NOW)
+        self.assertEqual(result["status"], "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED")
+        self.assertFalse(result["coverage_complete"])
+        self.assertFalse(self.path.exists())
+
     def test_empty_batch_refused(self):
         self.assertFalse(self.write()["persisted"])
         self.assertEqual(self.notes(), [])

@@ -128,6 +128,55 @@ class DossierToolTests(unittest.TestCase):
                 self.assertEqual(p["moex_lookup"]["status"], "NOT_REQUESTED")
             lookup.assert_not_called()
 
+    def test_accumulated_coverage_replaces_only_reported_progress(self):
+        import sqlite3
+        from msp_bonds_bond_search.observation_store import initialize_store, save_notes, summarize_context
+        snapshot = sample_snapshot()
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        initialize_store(db)
+        plan = build_plan(snapshot, include_ledger=True)
+        plan["isin"] = "RUZZZZZZZZZ4"
+        row = {"subject": plan["isin"], "policy_fingerprint": snapshot.fingerprint,
+               "check_code": "financial_statements", "source": "ФНС — БФО",
+               "outcome": "CONFLICT_REPORTED", "reference": "synthetic",
+               "locator": "section A", "reported_text": "synthetic conflict",
+               "observed_at": "2026-01-01T00:00:00+00:00"}
+        save_notes(db, snapshot, plan, [row])
+        with patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}), \
+                patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",
+                      return_value=snapshot), \
+                patch("msp_bonds_bond_search.observation_runtime.summarize_local_context",
+                      side_effect=lambda s, p: summarize_context(db, s, p)):
+            report = analyze_bond(plan["isin"])
+        self.assertEqual(report["research_progress"]["reported_checks"], 1)
+        self.assertEqual(report["research_progress"]["verified_checks"], 0)
+        self.assertNotIn("financial_statements", report["research_progress"]["not_started"])
+        self.assertEqual(report["status"], "RESEARCH_NOT_COMPLETED")
+        self.assertEqual(report["recommendation"], "NONE")
+        self.assertEqual(report["gates"]["FULL_DOSSIER"], "NOT_READY")
+        self.assertNotIn("rule_ledger", report)
+        check = next(c for c in report["stored_observation_coverage"]["checks"]
+                     if c["code"] == "financial_statements")
+        self.assertEqual(check["state"], "CONFLICT_REPORTED")
+
+    def test_unavailable_store_is_not_empty_store(self):
+        for status in ("RESEARCH_STORE_READ_DISABLED",
+                       "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED",
+                       "CONTEXT_TOO_LARGE_REVIEW_REQUIRED"):
+            with self.subTest(status=status), \
+                    patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}), \
+                    patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",
+                          return_value=sample_snapshot()), \
+                    patch("msp_bonds_bond_search.observation_runtime.summarize_local_context",
+                          return_value={"status": status, "coverage_complete": False,
+                                        "verified_checks": 0}):
+                report = analyze_bond("RUZZZZZZZZZ4")
+            self.assertEqual(report["stored_observation_coverage"]["status"], status)
+            self.assertTrue(report["research_progress"]["stored_coverage_unknown"])
+            self.assertEqual(report["research_progress"]["scope"], "INITIAL_PLAN_ONLY")
+            self.assertEqual(report["recommendation"], "NONE")
+
     def test_routing_failure_is_not_reported_as_success(self):
         with patch.dict(os.environ, {"MSP_BONDS_POLICY_SPREADSHEET_ID": "synthetic-id"}), \
                 patch("msp_bonds_bond_search.google_source.load_from_existing_workspace",

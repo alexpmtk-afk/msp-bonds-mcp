@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .observation_store import initialize_store, read_notes, storage_status, save_approved_batch, approve_exact_batch, save_notes
+from .observation_store import initialize_store, read_notes, storage_status, save_approved_batch, approve_exact_batch, save_notes, summarize_context
 
 APPROVED_ROOT = r"C:\MCP-HOME\msp-bonds-research-data"
 DB_NAME = "research.sqlite"
@@ -70,6 +70,19 @@ def read_local_notes(snapshot, plan, *, after_id="", limit=100, now=None):
     except (ValueError, OSError, sqlite3.Error):
         # Do not return paths, payloads or SQLite diagnostics on failure.
         return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED"}
+
+
+def summarize_local_context(snapshot, plan, *, now=None):
+    """Report only validated stored observation coverage; never infer empty on error."""
+    if os.environ.get(ENABLE_ENV) != "1":
+        return {"status": "RESEARCH_STORE_READ_DISABLED", "coverage_complete": False,
+                "verified_checks": 0}
+    try:
+        with _open_existing(_root()) as db:
+            return summarize_context(db, snapshot, plan, now=now)
+    except (ValueError, OSError, sqlite3.Error):
+        return {"status": "RESEARCH_STORE_UNAVAILABLE_OR_REVIEW_REQUIRED",
+                "coverage_complete": False, "verified_checks": 0}
 
 
 def local_storage_status():

@@ -22,3 +22,5 @@ Seven synthetic tests added. Integration/deployment and CI pending.
 
 HOME user-confirmed 26/26 storage tests and first verified 24 KiB backup on
 01.12.2026. No automatic backup schedule or cleanup. No production test notes.
+
+Integration update: bond_analyze now reads the bounded current-context summary through the local read-enabled adapter. No new MCP inputs or schemas. If storage is disabled, corrupt, unavailable, or oversized, the initial plan remains visible with explicit unknown stored coverage. The summary never marks a check verified, changes readiness gates, or produces a decision. Four synthetic integration/runtime tests added; deployment pending.
