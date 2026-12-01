@@ -1,0 +1,28 @@
+# Local SQLite backup (01.12.2026, draft)
+
+The user-approved dedicated research SQLite is separate from all other data.
+An operator-only CLI creates a consistent SQLite online backup in its fixed
+backups subdirectory, verifies schema and quick_check, then publishes a
+unique file. No external path, data export, remote MCP write registration,
+automatic schedule, restoration, or deletion of previous backups. Six
+synthetic tests; full CI required before deployment.
+
+CLI after separate deployment: python -m
+msp_bonds_bond_search.observation_backup --backup --confirm-local-approval
+(use the existing project environment). The flag records operator intent,
+not independent authentication. Existing directory ACL must remain restricted.
+
+Conservative provisional technical guards: individual snapshot <=4 GiB,
+at least 1 GiB free after estimated copy, 120s progress callback timeout
+for the copy (not a hard timeout for verification or filesystem calls).
+No retention policy or total-directory quota enforced. Backups may accumulate;
+do not schedule repeated backups until retention and disk limits are agreed.
+A backup is not a tested restoration. Backup schema and quick_check do not
+prove correctness of underlying observations.
+
+HOME 01.12: live 30 tools, 98 source files, storage status schema 2,
+24 KiB, APPEND_ONLY, read/write active. Read and empty-batch rejection
+checked with a synthetic identifier; no test rows inserted into production.
+A transient policy-read failure was observed and retry succeeded. Existing
+fixed A1:G100 policy range remains a known limitation. No real research,
+trading or portfolio operations performed.
