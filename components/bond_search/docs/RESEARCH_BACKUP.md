@@ -26,3 +26,7 @@ checked with a synthetic identifier; no test rows inserted into production.
 A transient policy-read failure was observed and retry succeeded. Existing
 fixed A1:G100 policy range remains a known limitation. No real research,
 trading or portfolio operations performed.
+
+## Bounded maintenance and isolated restore drill
+
+Revised code adds a fixed cumulative snapshot quota of 4 GiB (no deletion), a bounded directory scan, and an exclusive maintenance lock. An unexpected file, stale lock, insufficient space, or exceeded quota fails closed without deletion. The temporary restore drill opens the newest timestamp-named snapshot read-only, uses SQLite backup into a new private scratch directory, verifies schema and integrity and compares streaming digests of all rows after reopen. Scratch is removed on exit; production database and source snapshot are not replaced. Approval rows remain isolated and cannot be reactivated by this test. CLI --verify-restore --confirm-local-approval. Five additional synthetic tests. A real Windows drill and schedule registration remain operator-local; no recurring task installed. Quota applies to snapshots, not the live DB; a temporary restore copy needs additional free space. A crash may leave a lock or scratch for review; do not delete foreign files automatically.
