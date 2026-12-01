@@ -12,8 +12,11 @@ from .catalog import PolicySourceSnapshot, SnapshotError
 
 RULE_TAB = "логика поиска"
 RESOURCE_TAB = "ресурсы поиска"
-SHEET_RANGE = "A1:G100"
-MAX_ROWS = 100
+SHEET_RANGE = "A:G"
+# Existing workspace reader rejects more than 300 rows or 50,000 cell characters.
+# Reject instead of truncating when those limits are exceeded.
+MAX_ROWS = 300
+MAX_CELL_CHARS = 50000
 MAX_COLUMNS = 7
 
 
@@ -38,6 +41,8 @@ def _normalise_response(response: Mapping[str, Any], tab: str) -> list[list[str]
         cells = [_cell_text(value) for value in row]
         cells.extend([""] * (MAX_COLUMNS - len(cells)))
         normalized.append(cells)
+    if sum(len(cell) for row in normalized for cell in row) > MAX_CELL_CHARS:
+        raise WorkspaceReadError(f"Google Workspace returned too much text for tab {tab}")
     return normalized
 
 

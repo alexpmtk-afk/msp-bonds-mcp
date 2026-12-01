@@ -207,6 +207,15 @@ def read_notes(db, snapshot, plan, *, after_id="", limit=100, now=None):
         "ORDER BY note_id LIMIT ?",
         (plan["isin"], snapshot.fingerprint, after_id, limit + 1)).fetchall()
     page = rows[:limit]
+    notes = _decode_rows(snapshot, plan, page, now=now)
+    has_more = len(rows) > limit
+    return {"status": "REVIEW_REQUIRED", "notes": notes,
+            "has_more": has_more, "next_after_id": page[-1][0] if has_more else None,
+            "verified_facts": 0}
+
+
+def _decode_rows(snapshot, plan, page, *, now=None):
+    """Same integrity checks for paged and bounded aggregate reads."""
     try:
         raw = [json.loads(row[1]) for row in page]
         if any(not isinstance(n, dict) or set(n) != set(_FIELDS) for n in raw):
@@ -219,10 +228,7 @@ def read_notes(db, snapshot, plan, *, after_id="", limit=100, now=None):
             raise ValueError("STORED_NOTE_INTEGRITY_MISMATCH")
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError("STORED_NOTE_REVIEW_REQUIRED") from None
-    has_more = len(rows) > limit
-    return {"status": "REVIEW_REQUIRED", "notes": notes,
-            "has_more": has_more, "next_after_id": page[-1][0] if has_more else None,
-            "verified_facts": 0}
+    return notes
 
 
 def storage_status(db):
@@ -233,3 +239,47 @@ def storage_status(db):
     size = db.execute("PRAGMA page_size").fetchone()[0]
     return {"status": "STORE_STATUS", "database_page_bytes": pages * size,
             "reusable_page_bytes": free * size, "schema_version": _version(db)}
+
+def summarize_context(db, snapshot, plan, *, now=None):
+    """Bounded single-query summary, not verified evidence or a decision.
+
+    All rows of the exact current subject/policy context are validated.
+    Return no partial aggregate when the bounded limit is exceeded.
+    """
+    from .research_routes import build_research_routes
+    _ready(db)
+    clock = _clock(now)
+    build_research_routes(snapshot, plan)
+    normalize_notes(snapshot, plan, [], now=clock)
+    rows = db.execute(
+        "SELECT note_id, payload FROM research_notes_v1 "
+        "WHERE subject=? AND policy_fingerprint=? ORDER BY note_id LIMIT 2001",
+        (plan["isin"], snapshot.fingerprint)).fetchall()
+    if len(rows) > 2000:
+        return {"status": "CONTEXT_TOO_LARGE_REVIEW_REQUIRED",
+                "coverage_complete": False, "verified_checks": 0}
+    notes = _decode_rows(snapshot, plan, rows, now=clock)
+    grouped = {c["code"]: [] for c in plan["checks"]}
+    for note in notes:
+        grouped[note["check_code"]].append(note)
+    result = []
+    for code, values in grouped.items():
+        outcomes = {v["outcome"] for v in values}
+        if "CONFLICT_REPORTED" in outcomes:
+            state = "CONFLICT_REPORTED"
+        elif "EVIDENCE_REPORTED" in outcomes:
+            state = "EVIDENCE_REPORTED_UNVERIFIED"
+        elif values:
+            state = "GAP_REPORTED"
+        else:
+            state = "NOT_STARTED"
+        counts = {k: sum(v["review_status"] == k for v in values)
+                  for k in ("REVIEW_DATE_UNKNOWN", "REVIEW_DUE", "REVIEW_NOT_YET_DUE")}
+        result.append({"code": code, "state": state, "notes": len(values),
+                       "review_hints": counts, "verified": False})
+    return {"status": "REVIEW_REQUIRED", "subject": plan["isin"],
+            "policy_fingerprint": snapshot.fingerprint,
+            "coverage_complete": True, "scope": "CURRENT_CONTEXT_ONLY",
+            "total_notes": len(notes), "total_checks": len(result),
+            "reported_checks": sum(bool(c["notes"]) for c in result),
+            "verified_checks": 0, "checks": result}

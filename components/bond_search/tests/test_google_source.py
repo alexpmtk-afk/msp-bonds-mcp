@@ -17,9 +17,9 @@ class GoogleSourceTests(unittest.TestCase):
 
         def reader(spreadsheet_id, a1_range):
             calls.append((spreadsheet_id, a1_range))
-            if a1_range == "'логика поиска'!A1:G100":
+            if a1_range == "'логика поиска'!A:G":
                 return {"range": a1_range, "values": RULES}
-            if a1_range == "'ресурсы поиска'!A1:G100":
+            if a1_range == "'ресурсы поиска'!A:G":
                 return {"range": a1_range, "values": SOURCES}
             self.fail("unexpected range")
 
@@ -31,12 +31,32 @@ class GoogleSourceTests(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("synthetic-spreadsheet-id", "'логика поиска'!A1:G100"),
-                ("synthetic-spreadsheet-id", "'ресурсы поиска'!A1:G100"),
+                ("synthetic-spreadsheet-id", "'логика поиска'!A:G"),
+                ("synthetic-spreadsheet-id", "'ресурсы поиска'!A:G"),
             ],
         )
         self.assertEqual(len(snapshot.rules), len(RULES) - 1)
         self.assertEqual(len(snapshot.resources), len(SOURCES) - 1)
+
+    def test_rows_beyond_old_limit_are_not_dropped(self):
+        rules = [list(r) for r in RULES]
+        rules.extend([[] for _ in range(101 - len(rules))])
+        rules.append(["102", "synthetic", "new rule", "", "", "ДЕЙСТВУЕТ", ""])
+        result = load_policy_snapshot(
+            "synthetic-spreadsheet-id",
+            sheets_read=lambda _, a: {"values": rules if "логика поиска" in a else SOURCES},
+            fetched_at=NOW,
+        )
+        self.assertIn(102, [r.rule_id for r in result.rules])
+
+    def test_oversize_fails_closed(self):
+        for rows in ([[]] * 301, [["x" * 50001]]):
+            with self.subTest(length=len(rows)), self.assertRaises(WorkspaceReadError):
+                load_policy_snapshot(
+                    "synthetic-spreadsheet-id",
+                    sheets_read=lambda *_: {"values": rows},
+                    fetched_at=NOW,
+                )
 
     def test_existing_workspace_reader_can_be_injected_without_auth_flow(self):
         calls = []
