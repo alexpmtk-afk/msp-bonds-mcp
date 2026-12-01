@@ -37,6 +37,42 @@ class ContextSummaryTests(unittest.TestCase):
                                              "REVIEW_NOT_YET_DUE": 1})
         self.assertFalse(c["verified"])
 
+    def test_scope_and_review_flags(self):
+        self.save(row(), row(locator="B", outcome="SOURCE_UNAVAILABLE",
+                             review_by=NOW.isoformat()))
+        self.save(row(check_code="issue_identity", source="MOEX ISS",
+                      locator="C", review_by="2026-01-03T00:00:00+00:00"))
+        summary = self.summary()
+        by_code = {c["code"]: c for c in summary["checks"]}
+        self.assertEqual(by_code["financial_statements"]["scope"], "ISSUER")
+        self.assertEqual(by_code["issue_identity"]["scope"], "ISSUE")
+        self.assertIn("SOURCE_GAP_REPORTED", by_code["financial_statements"]["review_flags"])
+        self.assertIn("REVIEW_HINT_DUE", by_code["financial_statements"]["review_flags"])
+        self.assertIn("REVIEW_DATE_UNKNOWN", by_code["financial_statements"]["review_flags"])
+        self.assertIn("OBSERVATIONS_UNVERIFIED", by_code["issue_identity"]["review_flags"])
+        self.assertEqual(by_code["issue_identity"]["fact_currentness"], "NOT_ESTABLISHED")
+        self.assertEqual(by_code["financial_statements"]["last_observed_at"], row()["observed_at"])
+        self.assertEqual(sum(g["total_notes"] for g in summary["scope_groups"]), 3)
+        self.assertEqual(sum(len(g["checks"]) for g in summary["scope_groups"]), len(by_code))
+        self.assertEqual(summary["issuer_identity_binding"], "NOT_ESTABLISHED")
+
+    def test_no_cross_subject_reuse_even_with_identical_text(self):
+        self.save(row())
+        self.plan["isin"] = "other-synthetic-subject"
+        self.save(row(subject=self.plan["isin"]))
+        summary = self.summary()
+        self.assertEqual(summary["total_notes"], 1)
+        self.assertEqual(summary["cross_subject_reuse"],
+                         "NOT_PERMITTED_WITHOUT_VERIFIED_IDENTITY_AND_PROVENANCE")
+
+    def test_missing_check_has_no_observation_dates(self):
+        summary = self.summary()
+        for c in summary["checks"]:
+            self.assertEqual(c["review_flags"], ["NO_STORED_OBSERVATIONS"])
+            self.assertIsNone(c["first_observed_at"])
+            self.assertIsNone(c["last_observed_at"])
+            self.assertEqual(c["fact_currentness"], "NOT_ESTABLISHED")
+
     def test_other_policy_not_merged(self):
         self.save(row())
         self.snapshot.fingerprint = "different"

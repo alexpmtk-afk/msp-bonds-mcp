@@ -249,7 +249,8 @@ def summarize_context(db, snapshot, plan, *, now=None):
     from .research_routes import build_research_routes
     _ready(db)
     clock = _clock(now)
-    build_research_routes(snapshot, plan)
+    routing = build_research_routes(snapshot, plan)
+    scopes = {r["code"]: r["scope"] for r in routing["routes"]}
     normalize_notes(snapshot, plan, [], now=clock)
     rows = db.execute(
         "SELECT note_id, payload FROM research_notes_v1 "
@@ -275,11 +276,39 @@ def summarize_context(db, snapshot, plan, *, now=None):
             state = "NOT_STARTED"
         counts = {k: sum(v["review_status"] == k for v in values)
                   for k in ("REVIEW_DATE_UNKNOWN", "REVIEW_DUE", "REVIEW_NOT_YET_DUE")}
-        result.append({"code": code, "state": state, "notes": len(values),
-                       "review_hints": counts, "verified": False})
+        flags = []
+        if not values:
+            flags.append("NO_STORED_OBSERVATIONS")
+        if "CONFLICT_REPORTED" in outcomes:
+            flags.append("CONFLICT_REPORTED")
+        if outcomes & {"SOURCE_UNAVAILABLE", "NO_RELEVANT_DATA"}:
+            flags.append("SOURCE_GAP_REPORTED")
+        if counts["REVIEW_DUE"]:
+            flags.append("REVIEW_HINT_DUE")
+        if counts["REVIEW_DATE_UNKNOWN"]:
+            flags.append("REVIEW_DATE_UNKNOWN")
+        if values:
+            flags.append("OBSERVATIONS_UNVERIFIED")
+        observed = [v["observed_at"] for v in values]
+        result.append({"code": code, "scope": scopes[code], "state": state,
+                       "notes": len(values), "review_hints": counts,
+                       "first_observed_at": min(observed, default=None),
+                       "last_observed_at": max(observed, default=None),
+                       "review_flags": flags, "verified": False,
+                       "fact_currentness": "NOT_ESTABLISHED"})
+    scope_groups = []
+    for scope in sorted(set(scopes.values())):
+        group = [c for c in result if c["scope"] == scope]
+        scope_groups.append({"scope": scope, "checks": [c["code"] for c in group],
+                             "total_notes": sum(c["notes"] for c in group),
+                             "reported_checks": sum(bool(c["notes"]) for c in group),
+                             "verified_checks": 0})
     return {"status": "REVIEW_REQUIRED", "subject": plan["isin"],
             "policy_fingerprint": snapshot.fingerprint,
             "coverage_complete": True, "scope": "CURRENT_CONTEXT_ONLY",
             "total_notes": len(notes), "total_checks": len(result),
             "reported_checks": sum(bool(c["notes"]) for c in result),
-            "verified_checks": 0, "checks": result}
+            "verified_checks": 0, "checks": result,
+            "scope_groups": scope_groups,
+            "issuer_identity_binding": "NOT_ESTABLISHED",
+            "cross_subject_reuse": "NOT_PERMITTED_WITHOUT_VERIFIED_IDENTITY_AND_PROVENANCE"}
