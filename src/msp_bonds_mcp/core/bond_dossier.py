@@ -41,6 +41,9 @@ CHECKS = (
     ("risk_conclusion", "Единая таблица «Портфель облигаций»", (22, 24, 31, 51, 54, 55, 71, 75, 76, 77, 78, 88, 89, 90)),
 )
 CONTEXT_ONLY = frozenset((2, 3, 21, 23, 25, 26, 27, 49, 50, 52, 57, 58, 63, 64, 69, 73, 91, 92, 93, 94, 95, 96))
+# The reviewed 01 Dec extension is carried as manual-only registry entries.
+# It does not expand automated checks, authorize transactions or assert evidence.
+MANUAL_EXTENSION = frozenset(range(98, 112))
 # Rule 97 governs the entire second-level research workflow; mapping is not evidence.
 CHECKS = tuple((code, source, ids + (97,)) for code, source, ids in CHECKS)
 
@@ -76,7 +79,10 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
     for code, _, rule_ids in CHECKS:
         for n in rule_ids:
             cover.setdefault(n, []).append(code)
-    no_route = tuple(n for n in ids if n not in cover and n not in CONTEXT_ONLY)
+    extension = set(ids) & MANUAL_EXTENSION
+    if extension and extension != MANUAL_EXTENSION:
+        raise ValueError("RULES_WITHOUT_MAPPING_OR_CONTEXT")
+    no_route = tuple(n for n in ids if n not in cover and n not in CONTEXT_ONLY and n not in extension)
     if no_route:
         raise ValueError("RULES_WITHOUT_MAPPING_OR_CONTEXT")
 
@@ -89,6 +95,7 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
             "registered_sources": len(sources),
             "mapped_checks": len(CHECKS),
             "executed_credit_checks": 0,
+            "manual_extension_count": len(extension),
         },
         "checks": [
             {"code": code, "status": "NOT_COLLECTED", "planned_source": name,
@@ -96,6 +103,11 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
             for code, name, rule_ids in CHECKS
         ],
         "source_status": "NOT_QUERIED",
+        "manual_extension": {
+            "status": "NOT_EXECUTED" if extension else "NOT_PRESENT",
+            "rule_ids": sorted(extension),
+            "automatic_execution": False,
+        },
         "gates": {"LEGAL": "INCOMPLETE", "CREDIT": "INCOMPLETE", "MARKET": "INCOMPLETE",
                   "FULL_DOSSIER": "NOT_READY"},
         "recommendation": "NONE",
@@ -145,7 +157,8 @@ def build_plan(snapshot, *, include_ledger: bool = False) -> dict:
              "registry_procedure": rules_by_id[n].procedure,
              "registry_reference": rules_by_id[n].reference,
              "registry_note": rules_by_id[n].note,
-             "scope": "CONTEXT_OR_DEVELOPMENT" if n in CONTEXT_ONLY else "MAPPED_NOT_EXECUTED",
+             "scope": ("MANUAL_REVIEW_NOT_EXECUTED" if n in extension else
+                       "CONTEXT_OR_DEVELOPMENT" if n in CONTEXT_ONLY else "MAPPED_NOT_EXECUTED"),
              "planned_checks": cover.get(n, [])}
             for n in ids
         ]

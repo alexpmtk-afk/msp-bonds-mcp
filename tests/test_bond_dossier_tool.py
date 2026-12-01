@@ -70,6 +70,23 @@ class DossierToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RULES_WITHOUT_MAPPING_OR_CONTEXT"):
             build_plan(sample_snapshot(98))
 
+    def test_111_rules_preserved_without_expanding_automation(self):
+        plan = build_plan(sample_snapshot(111), include_ledger=True)
+        self.assertEqual(plan["methodology"]["rules"], 111)
+        self.assertEqual(plan["methodology"]["manual_extension_count"], 14)
+        self.assertEqual(plan["manual_extension"]["rule_ids"], list(range(98, 112)))
+        self.assertFalse(plan["manual_extension"]["automatic_execution"])
+        self.assertEqual(plan["methodology"]["executed_credit_checks"], 0)
+        self.assertEqual(len(plan["checks"]), 27)
+        self.assertEqual(len(plan["rule_ledger"]), 111)
+        self.assertTrue(all(r["scope"] == "MANUAL_REVIEW_NOT_EXECUTED" and not r["planned_checks"]
+                            for r in plan["rule_ledger"] if r["id"] >= 98))
+        self.assertEqual(plan["recommendation"], "NONE")
+
+    def test_unreviewed_rule_after_extension_rejected(self):
+        with self.assertRaisesRegex(ValueError, "RULES_WITHOUT_MAPPING_OR_CONTEXT"):
+            build_plan(sample_snapshot(112))
+
     def test_skipped_rule_rejected(self):
         broken = sample_snapshot()
         broken.rules.pop()
