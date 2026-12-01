@@ -73,8 +73,10 @@ def initialize_store(db):
 
 def _payload(note):
     # Never persist computed freshness or a caller-supplied verification claim.
-    return json.dumps({k: note[k] for k in _FIELDS}, sort_keys=True,
-                      ensure_ascii=False, separators=(",", ":"))
+    fields = {k: note[k] for k in _FIELDS}
+    if "document" in note:
+        fields["document"] = note["document"]
+    return json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def _insert_notes(db, normalized):
@@ -218,7 +220,7 @@ def _decode_rows(snapshot, plan, page, *, now=None):
     """Same integrity checks for paged and bounded aggregate reads."""
     try:
         raw = [json.loads(row[1]) for row in page]
-        if any(not isinstance(n, dict) or set(n) != set(_FIELDS) for n in raw):
+        if any(not isinstance(n, dict) or set(n) not in (set(_FIELDS), set(_FIELDS) | {"document"}) for n in raw):
             raise ValueError("BAD_STORED_PAYLOAD")
         normalized = normalize_notes(snapshot, plan, raw, now=now)
         notes = normalized["notes"]
@@ -239,6 +241,32 @@ def storage_status(db):
     size = db.execute("PRAGMA page_size").fetchone()[0]
     return {"status": "STORE_STATUS", "database_page_bytes": pages * size,
             "reusable_page_bytes": free * size, "schema_version": _version(db)}
+
+def _document_summary(notes):
+    """Count reported versions in this context, never authorize skipping review."""
+    documents = {}
+    issuer_ids = {}
+    metadata_notes = 0
+    for note in notes:
+        doc = note.get("document")
+        if doc is None:
+            continue
+        metadata_notes += 1
+        key = (note["source"], doc["scope"], doc["identifier_type"],
+               doc["identifier"], doc["document_id"])
+        documents.setdefault(key, set()).add(doc["artifact_sha256"])
+        if doc["scope"] == "ISSUER":
+            issuer_ids.setdefault(doc["identifier_type"], set()).add(doc["identifier"])
+    versions = sum(len(v) for v in documents.values())
+    return {"metadata_notes": metadata_notes, "legacy_or_unstructured_notes": len(notes) - metadata_notes,
+            "reported_documents": len(documents), "reported_artifact_versions": versions,
+            "repeated_reported_artifact_observations": metadata_notes - versions,
+            "documents_with_multiple_reported_versions": sum(len(v) > 1 for v in documents.values()),
+            "issuer_identifier_conflict_reported": any(len(v) > 1 for v in issuer_ids.values()),
+            "issuer_identifier_schemes_reported": sorted(issuer_ids),
+            "verification_status": "REPORTED_METADATA_ONLY",
+            "skip_source_review_permitted": False}
+
 
 def summarize_context(db, snapshot, plan, *, now=None):
     """Bounded single-query summary, not verified evidence or a decision.
@@ -310,5 +338,6 @@ def summarize_context(db, snapshot, plan, *, now=None):
             "reported_checks": sum(bool(c["notes"]) for c in result),
             "verified_checks": 0, "checks": result,
             "scope_groups": scope_groups,
+            "document_metadata": _document_summary(notes),
             "issuer_identity_binding": "NOT_ESTABLISHED",
             "cross_subject_reuse": "NOT_PERMITTED_WITHOUT_VERIFIED_IDENTITY_AND_PROVENANCE"}

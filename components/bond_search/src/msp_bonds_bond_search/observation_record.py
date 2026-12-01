@@ -3,9 +3,11 @@
 A caller report never proves the underlying fact. Dates supplied by a caller
 are review scheduling hints, not verified freshness or acceptance thresholds.
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
+import re
+from urllib.parse import urlsplit
 
 from .research_routes import build_research_routes, validate_reported_route
 
@@ -28,6 +30,63 @@ def _stamp(value):
         raise ValueError("INVALID_NOTE_TIMESTAMP") from None
 
 
+def _document_metadata(value, *, scope, subject, observed, reference, registered_url):
+    """Validate reported document coordinates, never the truth of the report.
+
+    Corporate identifier checksum is a syntax check, not registry attestation.
+    Explicit issue scope is confined to the current plan; an issuer identifier
+    is only a reported identifier, never an established issuer/issue binding.
+    """
+    required = {"scope", "identifier_type", "identifier", "document_id",
+                "artifact_sha256", "document_date"}
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError("INVALID_DOCUMENT_METADATA")
+    claimed_scope = value["scope"]
+    if claimed_scope not in ("ISSUE", "ISSUER") or scope not in (claimed_scope, "ISSUE_OR_ISSUER"):
+        raise ValueError("DOCUMENT_SCOPE_MISMATCH")
+    kind, identifier = value["identifier_type"], value["identifier"]
+    if not isinstance(identifier, str):
+        raise ValueError("INVALID_DOCUMENT_IDENTIFIER")
+    if claimed_scope == "ISSUE":
+        if kind != "ISIN" or identifier != subject:
+            raise ValueError("DOCUMENT_SUBJECT_MISMATCH")
+    elif kind == "INN":
+        if not re.fullmatch(r"[0-9]{10}", identifier) or identifier == "0"*10:
+            raise ValueError("INVALID_CORPORATE_IDENTIFIER")
+        if sum(int(n)*w for n,w in zip(identifier[:9], (2,4,10,3,5,9,4,6,8))) % 11 % 10 != int(identifier[-1]):
+            raise ValueError("INVALID_CORPORATE_IDENTIFIER")
+    elif kind == "OGRN":
+        if not re.fullmatch(r"[0-9]{13}", identifier) or identifier == "0"*13 or int(identifier[:12]) % 11 % 10 != int(identifier[-1]):
+            raise ValueError("INVALID_CORPORATE_IDENTIFIER")
+    else:
+        raise ValueError("INVALID_CORPORATE_IDENTIFIER")
+    artifact = value["artifact_sha256"]
+    if not isinstance(artifact, str) or not re.fullmatch(r"[0-9a-f]{64}", artifact):
+        raise ValueError("INVALID_DOCUMENT_HASH")
+    try:
+        raw_date = value["document_date"]
+        if not isinstance(raw_date, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
+            raise ValueError()
+        document_date = date.fromisoformat(raw_date)
+        if document_date > observed.date():
+            raise ValueError()
+    except (TypeError, ValueError):
+        raise ValueError("INVALID_DOCUMENT_DATE") from None
+    try:
+        ref, registered = urlsplit(reference), urlsplit(registered_url)
+        if any(u.scheme != "https" or not u.hostname or u.username or u.password or u.port for u in (ref, registered)):
+            raise ValueError()
+        host = registered.hostname.lower().removeprefix("www.")
+        actual = ref.hostname.lower().removeprefix("www.")
+        if actual != host and not actual.endswith("." + host):
+            raise ValueError()
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError("DOCUMENT_SOURCE_MISMATCH") from None
+    return {"scope": claimed_scope, "identifier_type": kind, "identifier": identifier,
+            "document_id": _text(value["document_id"], 200),
+            "artifact_sha256": artifact, "document_date": document_date.isoformat()}
+
+
 def normalize_notes(snapshot, plan, notes, *, now=None):
     """Deduplicate exact notes and report refresh needs against a trusted plan.
 
@@ -39,6 +98,7 @@ def normalize_notes(snapshot, plan, notes, *, now=None):
         raise ValueError("INVALID_CLOCK")
     clock = clock.astimezone(timezone.utc)
     routing = build_research_routes(snapshot, plan)
+    routes = {r["code"]: r for r in routing["routes"]}
     subject = _text(plan.get("isin"), 80)
     if not isinstance(notes, (list, tuple)) or len(notes) > MAX_NOTES:
         raise ValueError("INVALID_NOTE_COUNT")
@@ -71,6 +131,13 @@ def normalize_notes(snapshot, plan, notes, *, now=None):
             "observed_at": observed.isoformat(),
             "review_by": review_by.isoformat() if review_by is not None else None,
         }
+        if "document" in row:
+            if outcome not in ("EVIDENCE_REPORTED", "CONFLICT_REPORTED"):
+                raise ValueError("DOCUMENT_REQUIRES_REPORTED_EVIDENCE")
+            route = routes[code]
+            registered = next(p["registry_url"] for p in route["providers"] if p["source"] == source)
+            note["document"] = _document_metadata(row["document"], scope=route["scope"],
+                subject=subject, observed=observed, reference=note["reference"], registered_url=registered)
         # Schedule hints are excluded from identity. A conflicting hint does
         # not silently extend the review date; it requires explicit review.
         identity = {k: v for k, v in note.items() if k != "review_by"}

@@ -276,7 +276,8 @@ def review_bond_observations(isin: str, policy_fingerprint: str, observations_js
                     "reported_text", "observed_at"}
         for row in rows:
             if (not isinstance(row, dict) or not required <= row.keys()
-                    or row.keys() - required - {"review_by"}
+                    or row.keys() - required - {"review_by", "document"}
+                    or ("document" in row and not isinstance(row["document"], dict))
                     or any(not isinstance(row[key], str) for key in required)
                     or (row.get("review_by") is not None and not isinstance(row["review_by"], str))
                     or len(row["reference"]) > 500):

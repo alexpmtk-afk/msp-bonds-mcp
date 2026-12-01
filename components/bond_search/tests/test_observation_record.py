@@ -30,10 +30,47 @@ def row(**changes):
                  "observed_at": "2026-01-01T12:00:00+00:00"}, **changes)
 
 
+def document(**changes):
+    # Synthetic identifier, not a registry lookup.
+    return dict({"scope": "ISSUER", "identifier_type": "INN", "identifier": "9999999998",
+                 "document_id": "synthetic-doc", "artifact_sha256": "a"*64,
+                 "document_date": "2026-01-01"}, **changes)
+
+
 class ObservationRecordTests(unittest.TestCase):
     def normalize(self, *notes):
         s, p = fixture()
         return normalize_notes(s, p, notes, now=NOW)
+
+    def test_document_metadata_is_reported_only(self):
+        r = self.normalize(row(document=document(), reference="https://example.invalid/a"))
+        self.assertEqual(r["notes"][0]["document"], document())
+        self.assertEqual(r["notes"][0]["verification_status"], "REPORTED_UNVERIFIED")
+        self.assertFalse(r["notes"][0]["reusable_as_verified_fact"])
+
+    def test_document_wrong_scope_identity_and_source_rejected(self):
+        for doc, ref in ((document(scope="ISSUE", identifier_type="ISIN", identifier="synthetic-subject"),
+                          "https://example.invalid/a"),
+                         (document(identifier="9999999999"), "https://example.invalid/a"),
+                         (document(), "https://other.invalid/a"),
+                         (document(artifact_sha256="bad"), "https://example.invalid/a"),
+                         (document(document_date="2026-01-03"), "https://example.invalid/a")):
+            with self.subTest(doc=doc, ref=ref), self.assertRaises(ValueError):
+                self.normalize(row(document=doc, reference=ref))
+        with self.assertRaisesRegex(ValueError, "DOCUMENT_SUBJECT_MISMATCH"):
+            self.normalize(row(check_code="issue_identity", source="MOEX ISS",
+                               document=document(scope="ISSUE", identifier_type="ISIN",
+                                                 identifier="other"), reference="https://example.invalid/a"))
+
+    def test_issue_document_exact_subject(self):
+        r = self.normalize(row(check_code="issue_identity", source="MOEX ISS",
+                               document=document(scope="ISSUE", identifier_type="ISIN",
+                                                 identifier="synthetic-subject"), reference="https://example.invalid/a"))
+        self.assertEqual(r["notes"][0]["document"]["identifier"], "synthetic-subject")
+
+    def test_document_fields_reject_untrusted_verification_status(self):
+        with self.assertRaisesRegex(ValueError, "INVALID_DOCUMENT_METADATA"):
+            self.normalize(row(document=document(verified=True), reference="https://example.invalid/a"))
 
     def test_empty(self):
         self.assertEqual(self.normalize()["unique_notes"], 0)

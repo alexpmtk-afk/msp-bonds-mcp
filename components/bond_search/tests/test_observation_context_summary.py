@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 from msp_bonds_bond_search.observation_store import initialize_store, save_notes, summarize_context
-from test_observation_record import fixture, row, NOW
+from test_observation_record import fixture, row, document, NOW
 
 
 class ContextSummaryTests(unittest.TestCase):
@@ -72,6 +72,30 @@ class ContextSummaryTests(unittest.TestCase):
             self.assertIsNone(c["first_observed_at"])
             self.assertIsNone(c["last_observed_at"])
             self.assertEqual(c["fact_currentness"], "NOT_ESTABLISHED")
+
+    def test_reported_document_versions_and_legacy_rows(self):
+        legacy = self.save(row())
+        self.assertEqual(legacy["inserted"], 1)
+        self.save(row(document=document(), reference="https://example.invalid/a"),
+                  row(document=document(), reference="https://example.invalid/a", locator="B"),
+                  row(document=document(artifact_sha256="b"*64), reference="https://example.invalid/a", locator="C"))
+        meta = self.summary()["document_metadata"]
+        self.assertEqual(meta["metadata_notes"], 3)
+        self.assertEqual(meta["legacy_or_unstructured_notes"], 1)
+        self.assertEqual(meta["reported_documents"], 1)
+        self.assertEqual(meta["reported_artifact_versions"], 2)
+        self.assertEqual(meta["repeated_reported_artifact_observations"], 1)
+        self.assertEqual(meta["documents_with_multiple_reported_versions"], 1)
+        self.assertFalse(meta["skip_source_review_permitted"])
+        self.assertEqual(self.summary()["issuer_identity_binding"], "NOT_ESTABLISHED")
+
+    def test_reported_issuer_identifier_conflict_does_not_bind(self):
+        self.save(row(document=document(), reference="https://example.invalid/a"),
+                  row(document=document(identifier="9999999980"), reference="https://example.invalid/a", locator="B"))
+        result = self.summary()
+        self.assertTrue(result["document_metadata"]["issuer_identifier_conflict_reported"])
+        self.assertEqual(result["issuer_identity_binding"], "NOT_ESTABLISHED")
+        self.assertEqual(result["verified_checks"], 0)
 
     def test_other_policy_not_merged(self):
         self.save(row())
