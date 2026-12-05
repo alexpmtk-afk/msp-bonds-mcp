@@ -39,8 +39,8 @@ def _reason(value):
 def _specs(family):
     if family == 'broker':
         return (
-            ('cash', parse_broker_cash, ('CASH_SECTIONS_RECONCILED',), ('balances', 'movements')),
-            ('securities', parse_broker_securities, ('SECURITIES_QUANTITIES_RECONCILED',), ('balances', 'movements')),
+            ('cash', parse_broker_cash, ('CASH_SECTIONS_RECONCILED','CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW'), ('balances', 'movements')),
+            ('securities', parse_broker_securities, ('SECURITIES_QUANTITIES_RECONCILED','SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW'), ('balances', 'movements')),
             ('ordinary_trades', parse_broker_trades, ('TRADE_OBSERVATIONS_RECONCILED', 'TRADES_NOT_REPORTED'), ('trades',)),
         )
     if family == 'depot':
@@ -83,6 +83,19 @@ def preview_document(family, data):
             if status == 'TRADES_NOT_REPORTED' and counts['trades'] != 0:
                 raise ValueError('PARSER_CONTRACT')
             detail = {'status': status, 'counts': counts}
+            if status == 'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW':
+                n,g=(result.get(k) for k in ('representation_review_rows','raw_mismatch_groups'))
+                if type(n) is not int or type(g) is not int or not 1<=n<=counts['movements'] or not 1<=g<=counts['balances']*3:
+                    raise ValueError('PARSER_CONTRACT')
+                detail.update(representation_review_rows=n,raw_mismatch_groups=g)
+                issues.append(name+':RAW_SUBCENT_REPRESENTATION_REVIEW')
+            if status == 'SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW':
+                z,c=(result.get(k) for k in ('zero_net_groups','conversion_groups'))
+                if any(type(x) is not int or x<0 for x in (z,c)) or not 1<=z+c<=counts['movements']//2:
+                    raise ValueError('PARSER_CONTRACT')
+                detail.update(zero_net_groups=z,conversion_groups=c)
+                if z:issues.append(name+':ZERO_NET_GROUP_SCOPE_REVIEW')
+                if c:issues.append(name+':CONVERSION_IDENTITY_REVIEW')
             if status == 'PAYOUT_TOTALS_RECONCILED_WITH_UNIT_REVIEW':
                 review_rows = result.get('unit_review_rows')
                 if type(review_rows) is not int or not 1 <= review_rows <= counts['payments']:
