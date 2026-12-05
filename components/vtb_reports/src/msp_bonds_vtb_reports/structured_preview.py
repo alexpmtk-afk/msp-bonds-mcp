@@ -83,6 +83,11 @@ def preview_document(family, data):
             if status == 'TRADES_NOT_REPORTED' and counts['trades'] != 0:
                 raise ValueError('PARSER_CONTRACT')
             detail = {'status': status, 'counts': counts}
+            if name=='cash':
+                info=result.get('informational_movements',[])
+                if not isinstance(info,list) or any(not isinstance(row,dict) or row.get('cash_effect')!='INFORMATIONAL_NOT_SEPARATE_CASH_POSTING' for row in info):
+                    raise ValueError('PARSER_CONTRACT')
+                if info:detail['informational_movement_count']=len(info)
             if status == 'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW':
                 n,g=(result.get(k) for k in ('representation_review_rows','raw_mismatch_groups'))
                 if type(n) is not int or type(g) is not int or not 1<=n<=counts['movements'] or not 1<=g<=counts['balances']*3:
