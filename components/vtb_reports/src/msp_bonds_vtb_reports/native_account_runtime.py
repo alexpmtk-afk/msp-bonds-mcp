@@ -61,8 +61,9 @@ def read_account_snapshot(*, service, drive_metadata, spreadsheet_id):
         vals=out.get('values',[])
         if not isinstance(vals,list) or len(vals)>last-first+1 or any(not isinstance(r,list) or len(r)>len(HEADER) for r in vals):raise ValueError('ACCOUNT_RANGE_INVALID')
         rows.extend(vals+[[] for _ in range(last-first+1-len(vals))])
+    final_shape=shape()
     after=_version(drive_metadata(spreadsheet_id),spreadsheet_id)
-    if before!=after or shape()!=grid:raise ValueError('ACCOUNT_SNAPSHOT_CHANGED')
+    if before!=after or final_shape!=grid:raise ValueError('ACCOUNT_SNAPSHOT_CHANGED')
     if tuple(rows[0])!=HEADER:raise ValueError('ACCOUNT_HEADER_MISMATCH')
     # All account fields are text. Formula strings, bools, and numeric cells
     # cannot be accepted as stable native identifier values.
@@ -71,7 +72,7 @@ def read_account_snapshot(*, service, drive_metadata, spreadsheet_id):
     canonical=[[None if v=='' else v for v in r]+[None]*(len(HEADER)-len(r)) for r in rows]
     return {'header':rows[0],'existing_rows':rows[1:],'snapshot_complete':True,
             'snapshot_version':before[0], 'snapshot_modified':before[1],
-            'snapshot_digest':payload_hash({'grid':grid,'rows':canonical}), 'grid_rows':n}
+            'snapshot_digest':payload_hash({'grid':grid,'rows':canonical}), 'grid_rows':n,'sheet_id':grid[0]}
 
 
 def plan_registered_accounts(root, registry_path, *, read_snapshot):
