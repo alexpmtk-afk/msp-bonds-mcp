@@ -14,6 +14,22 @@ class HistoricalReviewTest(unittest.TestCase):
     def stats(self,section,a,b,**kw):return compare_history([report(section,a),report(section,b,n=2,**kw)])['sections'][section]
     def test_equal_cash(self):self.assertEqual(self.stats('cash',[move()],[move(row=2)])['matching_observations'],1)
     def test_multiplicity(self):self.assertEqual(self.stats('cash',[move(),move()],[move()])['unmatched_observations'],1)
+    def commission(self,comment,amount='-1',**kw):
+        return dict(move(amount),comment=comment,operation_type='Вознаграждение брокера',market='Основной рынок',currency='RUR')|kw
+    def test_exact_observed_comment_variant(self):
+        from msp_bonds_vtb_reports.historical_review import COMMISSION_COMMENTS
+        a,b=sorted(COMMISSION_COMMENTS);r=self.stats('cash',[self.commission(a)],[self.commission(b)])
+        self.assertEqual(r['matching_observations'],0);self.assertEqual(r['unmatched_observations'],2);self.assertEqual(r['comment_variant_matches'],1);self.assertEqual(r['unmatched_after_comment_review'],0)
+    def test_comment_variant_preserves_multiplicity(self):
+        from msp_bonds_vtb_reports.historical_review import COMMISSION_COMMENTS
+        a,b=sorted(COMMISSION_COMMENTS);r=self.stats('cash',[self.commission(a)]*2,[self.commission(b)])
+        self.assertEqual(r['comment_variant_matches'],1);self.assertEqual(r['unmatched_after_comment_review'],1)
+    def test_comment_variant_different_amount_not_match(self):
+        from msp_bonds_vtb_reports.historical_review import COMMISSION_COMMENTS
+        a,b=sorted(COMMISSION_COMMENTS);r=self.stats('cash',[self.commission(a)],[self.commission(b,amount='-2')]);self.assertEqual(r['comment_variant_matches'],0)
+    def test_comment_variant_other_operation_not_match(self):
+        from msp_bonds_vtb_reports.historical_review import COMMISSION_COMMENTS
+        a,b=sorted(COMMISSION_COMMENTS);r=self.stats('cash',[self.commission(a,operation_type='OTHER')],[self.commission(b,operation_type='OTHER')]);self.assertEqual(r['comment_variant_matches'],0)
     def test_outside_overlap(self):self.assertEqual(self.stats('cash',[move(day='2026-01-01')],[],start='2026-01-10')['unmatched_observations'],0)
     def test_cash_value_difference(self):self.assertEqual(self.stats('cash',[move()],[move('2')])['unmatched_observations'],2)
     def test_same_bytes(self):self.assertEqual(compare_history([report('cash',[move()])]*2)['sections'],{})
