@@ -53,6 +53,27 @@ class CashTests(unittest.TestCase):
         rows=fixture();rows[6][1][2]='USD';rows[11][1][5]=rows[12][1][5]='USD';rows[11][1][3]='-5.000000000001';self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
     def test_subcent_cannot_hide_market_error(self):
         rows=fixture();rows[11][1][3]='-5.000000000001';rows[10][1][2]=MARKETS[1];self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
+    def repo_fixture(self,with_note=True,op='Вознаграждение брокера'):
+        from msp_bonds_vtb_reports.broker_cash import REPO_INFO_COMMENT
+        rows=fixture();rows.insert(13,(14,{2:'46023',3:'-7',5:'RUR',8:op,12:REPO_INFO_COMMENT},{2}));rows[-1]=(15,rows[-1][1],set())
+        if with_note:rows.append((16,{2:'SYNTHETIC INFORMATION NOTE'},set()))
+        return rows
+    def test_repo_information_excluded_only_with_note(self):
+        from unittest.mock import patch
+        from hashlib import sha256
+        with patch('msp_bonds_vtb_reports.broker_cash.REPO_INFO_NOTE_SHA256',sha256(b'SYNTHETIC INFORMATION NOTE').hexdigest()):
+            r=self.parse(self.repo_fixture())
+        self.assertEqual(r['status'],'CASH_SECTIONS_RECONCILED');self.assertEqual(len(r['movements']),2);self.assertEqual(len(r['informational_movements']),1);self.assertEqual(r['informational_movements'][0]['amount'],Decimal('-7'));self.assertEqual(r['informational_movements'][0]['source_note_row'],16)
+    def test_repo_missing_note_blocked(self):self.review(self.repo_fixture(False),'REPO_INFORMATION_NOTE_OR_TYPE_UNVERIFIED')
+    def test_repo_wrong_operation_blocked(self):
+        from unittest.mock import patch
+        from hashlib import sha256
+        with patch('msp_bonds_vtb_reports.broker_cash.REPO_INFO_NOTE_SHA256',sha256(b'SYNTHETIC INFORMATION NOTE').hexdigest()):self.review(self.repo_fixture(op='OTHER'),'REPO_INFORMATION_NOTE_OR_TYPE_UNVERIFIED')
+    def test_repo_exclusion_must_reconcile(self):
+        from unittest.mock import patch
+        from hashlib import sha256
+        rows=self.repo_fixture();rows[11][1][3]='-6'
+        with patch('msp_bonds_vtb_reports.broker_cash.REPO_INFO_NOTE_SHA256',sha256(b'SYNTHETIC INFORMATION NOTE').hexdigest()):self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
     def test_bad_balance(self):
         rows=fixture();rows[6][1][11]='109';self.review(rows,'BALANCE_ARITHMETIC_MISMATCH')
     def test_date_outside_period(self):
