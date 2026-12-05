@@ -46,7 +46,13 @@ class CashTests(unittest.TestCase):
     def test_wrong_market(self):
         rows=fixture();rows[10][1][2]=MARKETS[1];self.review(rows,'MOVEMENT_MARKET_MISMATCH')
     def test_exact_precision(self):
-        rows=fixture();rows[11][1][3]='-5.000000000001';self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
+        rows=fixture();rows[11][1][3]='-5.000000000001';r=self.parse(rows);self.assertEqual(r['status'],'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW');self.assertEqual(r['movements'][0]['amount'],Decimal('-5.000000000001'));self.assertEqual(r['representation_review_rows'],1);self.assertFalse(r['write_authorized'])
+    def test_material_subcent_blocked(self):
+        rows=fixture();rows[11][1][3]='-5.000001';self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
+    def test_subcent_other_currency_blocked(self):
+        rows=fixture();rows[6][1][2]='USD';rows[11][1][5]=rows[12][1][5]='USD';rows[11][1][3]='-5.000000000001';self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
+    def test_subcent_cannot_hide_market_error(self):
+        rows=fixture();rows[11][1][3]='-5.000000000001';rows[10][1][2]=MARKETS[1];self.review(rows,'MOVEMENT_TOTAL_MISMATCH')
     def test_bad_balance(self):
         rows=fixture();rows[6][1][11]='109';self.review(rows,'BALANCE_ARITHMETIC_MISMATCH')
     def test_date_outside_period(self):
