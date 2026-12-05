@@ -50,6 +50,26 @@ class SecuritiesTests(unittest.TestCase):
         f=sec_fixture();f[-2]=move(amount='3');self.error(f,'MOVEMENT_QUANTITY_MISMATCH')
     def test_missing_balance(self):
         f=sec_fixture();f[-2]=move(label=LABEL2);self.error(f,'MOVEMENT_WITHOUT_BALANCE')
+    def test_missing_balance_zero_net_preserved(self):
+        f=sec_fixture();f[-2:-1]=[move(),move(label=LABEL2,amount='3'),move(label=LABEL2,amount='-3')]
+        r=self.parse(f);self.assertEqual(r['status'],'SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW');self.assertEqual(r['zero_net_groups'],1);self.assertEqual(len(r['balances']),1);self.assertEqual(len(r['movements']),3);self.assertIsNone(r['movements'][1]['instrument_type']);self.assertFalse(r['write_authorized'])
+    def test_missing_balance_nonzero_group_blocked(self):
+        f=sec_fixture();f[-2:-1]=[move(),move(label=LABEL2,amount='3'),move(label=LABEL2,amount='-2')];self.error(f,'MOVEMENT_WITHOUT_BALANCE')
+    def test_missing_balance_zero_only_blocked(self):
+        f=sec_fixture();f[-2:-1]=[move(),move(label=LABEL2,amount='0')];self.error(f,'MOVEMENT_WITHOUT_BALANCE')
+    def test_missing_balance_different_labels_blocked(self):
+        f=sec_fixture();f[-2:-1]=[move(),move(label=LABEL2,amount='3'),move(label='Other '+LABEL2,amount='-3')];self.error(f,'MOVEMENT_WITHOUT_BALANCE')
+    def conversion_fixture(self):
+        f=sec_fixture();f[6]=security(incoming='100',change='-100',outgoing='0',planned='0');f.insert(7,security(label='New '+LABEL,incoming='0',change='2',outgoing='2',planned='2'))
+        old=move(amount='-100');new=move(label='New '+LABEL,amount='2');old[0][MC[4]]=new[0][MC[4]]='Конвертация ЦБ';f[-2:-1]=[old,new];return f
+    def test_conversion_preserves_two_labels(self):
+        r=self.parse(self.conversion_fixture());self.assertEqual(r['conversion_groups'],1);self.assertEqual(len(r['balances']),2);self.assertEqual([x['outgoing'] for x in r['balances']],[Decimal('0'),Decimal('2')]);self.assertEqual(r['status'],'SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW');self.assertFalse(r['write_authorized'])
+    def test_conversion_requires_operation_type(self):
+        f=self.conversion_fixture();f[-2][0][MC[4]]='Покупка';self.error(f,'DUPLICATE_BALANCE_KEY')
+    def test_conversion_requires_exact_label(self):
+        f=self.conversion_fixture();f[-2][0][MC[0]]='Unknown '+LABEL;self.error(f,'DUPLICATE_BALANCE_KEY')
+    def test_conversion_requires_exact_movement_quantity(self):
+        f=self.conversion_fixture();f[-2][0][MC[3]]='3';self.error(f,'MOVEMENT_QUANTITY_MISMATCH')
     def test_duplicate_balance(self):
         f=sec_fixture();f.insert(7,security());self.error(f,'DUPLICATE_BALANCE_KEY')
     def test_unknown_header(self):
