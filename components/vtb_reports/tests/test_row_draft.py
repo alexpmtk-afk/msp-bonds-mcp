@@ -21,6 +21,9 @@ class DraftTests(unittest.TestCase):
         x=next(x for x in self.broker()['rows'] if x['table']=='Движение денег');self.assertEqual(x['cells']['Сумма со знаком'],D('1.000000000001'));self.assertIsNone(x['cells']['ID операции']);self.assertEqual(x['evidence']['market'],'TEST-MARKET')
     def test_review_section_retained(self):
         c=cash();c['status']='CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW';r=self.broker(c=c);self.assertEqual(r['counts']['Движение денег'],1);self.assertIn('cash:SOURCE_SECTION_REVIEW',r['issues'])
+    def test_informational_cash_stays_out_of_rows(self):
+        c=cash();c['informational_movements']=[dict(c['movements'][0],source_row=9,cash_effect='INFORMATIONAL_NOT_SEPARATE_CASH_POSTING')];r=self.broker(c=c)
+        self.assertEqual(r['counts']['Движение денег'],1);self.assertEqual(len(r['informational_evidence']),1);self.assertEqual(p.summarize_drafts([r],p.SCHEMA)['informational_observations'],1)
     def test_rejected_section_no_rows(self):
         r=self.broker(c=dict(status='NEEDS_REVIEW',write_authorized=False));self.assertNotIn('Движение денег',r['counts']);self.assertIn('cash:SECTION_BLOCKED',r['issues'])
     def test_identity_conflict(self):
