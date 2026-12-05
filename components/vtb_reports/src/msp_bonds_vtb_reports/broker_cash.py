@@ -130,10 +130,49 @@ def parse_rows(rows, digest):
         require(market and {dcol,acol,ccol,tcol}<=set(r)<=set((dcol,acol,ccol,tcol,xcol)) and dcol in dates,'UNKNOWN_MOVEMENT_ROW')
         day=excel_date(r[dcol]);require(start<=day<=end,'MOVEMENT_OUTSIDE_PERIOD');cur=r[ccol];require(cur in balances,'MOVEMENT_CURRENCY_UNKNOWN');amount=decimal(r[acol]);sums[cur,market]+=amount
         movements.append({'date':day.isoformat(),'amount':amount,'currency':cur,'operation_type':r[tcol],'comment':r.get(xcol),'market':market,'operation_id':None,'source_row':rn,'identity_status':'REVIEW_ID_NOT_PROVEN'})
+    # Keep original amounts exactly. An observed RUB/RUR representation
+    # residual may be separately reconciled in kopecks, never silently rounded
+    # into a business value or treated as a financial-write approval.
+    raw_mismatches=[]; rounded_review_rows=[]
+    cent=Decimal('0.01'); max_residual=Decimal('0.00000001')
+    rounded=defaultdict(Decimal)
+    for row in movements:
+        value=row['amount']; q=value.quantize(cent)
+        rounded[row['currency'],row['market']]+=q
+        if value!=q:
+            rounded_review_rows.append((row,value-q))
     for cur,v in balances.items():
-        require(sum((sums[cur,k] for k in MARKETS),Decimal(0))==v['change'],'MOVEMENT_TOTAL_MISMATCH')
-        for k in MARKETS:require(sums[cur,k]==v['outgoing_by_market'][k]-v['incoming_by_market'][k],'MOVEMENT_MARKET_MISMATCH')
-    return {'status':'CASH_SECTIONS_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':list(balances.values()),'movements':movements,'scope_status':'CASH_ONLY_OTHER_SECTIONS_NOT_PARSED','write_authorized':False}
+        expected_total=v['change'];actual_total=sum((sums[cur,k] for k in MARKETS),Decimal(0))
+        for k in MARKETS:
+            expected=v['outgoing_by_market'][k]-v['incoming_by_market'][k]
+            if sums[cur,k]!=expected:
+                raw_mismatches.append((cur,k,sums[cur,k]-expected))
+        if actual_total!=expected_total and not any(x[0]==cur for x in raw_mismatches):
+            raise Review('MOVEMENT_TOTAL_MISMATCH')
+    if raw_mismatches:
+        affected={x[0] for x in raw_mismatches}
+        # This is a conservative classification of a representation difference,
+        # not a general financial tolerance. No other market or currency may
+        # acquire a discrepancy through the alternate calculation.
+        valid=bool(rounded_review_rows) and affected<= {'RUR','RUB'}
+        valid=valid and all(row['currency'] in affected and abs(delta)<=max_residual for row,delta in rounded_review_rows)
+        valid=valid and all(abs(delta)<=max_residual for _,_,delta in raw_mismatches)
+        for cur,v in balances.items():
+            if cur in affected:
+                all_amounts=[v[k] for k in ('incoming_total','change','outgoing_total','planned_total')]+list(v['incoming_by_market'].values())+list(v['outgoing_by_market'].values())
+                valid=valid and all(x==x.quantize(cent) for x in all_amounts)
+                valid=valid and all(rounded[cur,k]==v['outgoing_by_market'][k]-v['incoming_by_market'][k] for k in MARKETS)
+            else:
+                valid=valid and all(sums[cur,k]==v['outgoing_by_market'][k]-v['incoming_by_market'][k] for k in MARKETS)
+        if not valid:
+            for cur,v in balances.items():
+                require(sum((sums[cur,k] for k in MARKETS),Decimal(0))==v['change'],'MOVEMENT_TOTAL_MISMATCH')
+            raise Review('MOVEMENT_MARKET_MISMATCH')
+        for row,delta in rounded_review_rows:
+            row['amount_representation_status']='SUBCENT_REVIEW'
+            row['amount_representation_delta']=delta
+    return {'status':'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW' if raw_mismatches else 'CASH_SECTIONS_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':list(balances.values()),'movements':movements,'representation_review_rows':len(rounded_review_rows) if raw_mismatches else 0,'raw_mismatch_groups':len(raw_mismatches),'scope_status':'CASH_ONLY_OTHER_SECTIONS_NOT_PARSED','write_authorized':False}
+
 
 def parse_broker_cash(data):
     try:
