@@ -64,7 +64,7 @@ def parse_rows(rows,digest):
     a=sections[BALANCE];b=sections.get(MOVEMENT)
     require(b is None or b>a+1,'SECTION_ORDER')
     start,end,account,subaccount=report_metadata(rows[:a])
-    bc=header(rows[a+1][1],BALANCE_HEADER);balances=[];movements=[];by_key={};groups=set();kind=None;total_seen=False;after_total=a+2
+    bc=header(rows[a+1][1],BALANCE_HEADER);balances=[];movements=[];by_key=defaultdict(list);groups=set();kind=None;total_seen=False;after_total=a+2
     for i in range(a+2,len(rows)):
         rn,r,_=rows[i]
         if not r:continue
@@ -75,28 +75,60 @@ def parse_rows(rows,digest):
             require(set(r)=={bc[0],bc[-2],bc[-1]} and balances,'INVALID_VALUATION_TOTAL');decimal(r[bc[-2]]);decimal(r[bc[-1]]);total_seen=True;after_total=i+1;break
         require(kind and set(bc[:6])<=set(r)<=set(bc),'UNKNOWN_BALANCE_ROW')
         code=instrument_id(r[bc[0]]);venue=r[bc[1]];key=(code,venue)
-        require(key not in by_key,'DUPLICATE_BALANCE_KEY')
+        require(not any(x['source_instrument']==r[bc[0]] for x in by_key[key]),'DUPLICATE_BALANCE_KEY')
         incoming,change,outgoing,planned=[decimal(r[c]) for c in bc[2:6]]
         require(incoming+change==outgoing,'BALANCE_QUANTITY_MISMATCH')
         entry={'isin':code,'source_instrument':r[bc[0]],'instrument_type':kind,'venue':venue,'incoming':incoming,'change':change,'outgoing':outgoing,'planned':planned,'source_row':rn,'valuation_fields_raw':{label:r.get(col) for label,col in zip(BALANCE_HEADER[6:],bc[6:])}}
-        balances.append(entry);by_key[key]=entry
+        balances.append(entry);by_key[key].append(entry)
     require(total_seen,'MISSING_VALUATION_TOTAL')
+    zero_net_groups=0;conversion_groups=0
+    duplicate_groups={k:v for k,v in by_key.items() if len(v)>1}
     if b is not None:
         require(b>=after_total and all(not r for _,r,_ in rows[after_total:b]),'UNEXPECTED_ROW_BEFORE_MOVEMENTS')
-        mc=header(rows[b+1][1],MOVEMENT_HEADER);sums=defaultdict(Decimal);boundary=False
+        mc=header(rows[b+1][1],MOVEMENT_HEADER);sums=defaultdict(Decimal);by_movement=defaultdict(list);boundary=False
         for rn,r,dates in rows[b+2:]:
             if not r:continue
             if trailing_boundary(r):boundary=True;break
             require(set(mc[:5])<=set(r)<=set(mc) and mc[2] in dates,'UNKNOWN_MOVEMENT_ROW')
             code=instrument_id(r[mc[0]]);key=(code,r[mc[1]])
-            require(key in by_key,'MOVEMENT_WITHOUT_BALANCE');day=excel_date(r[mc[2]]);require(start<=day<=end,'MOVEMENT_OUTSIDE_PERIOD')
-            amount=decimal(r[mc[3]]);sums[key]+=amount
-            movements.append({'isin':code,'source_instrument':r[mc[0]],'instrument_type':by_key[key]['instrument_type'],'venue':key[1],'date':day.isoformat(),'quantity':amount,'operation_type':r[mc[4]],'comment':r.get(mc[5]),'operation_id':None,'identity_status':'REVIEW_ID_NOT_PROVEN','source_row':rn})
+            day=excel_date(r[mc[2]]);require(start<=day<=end,'MOVEMENT_OUTSIDE_PERIOD')
+            amount=decimal(r[mc[3]])
+            candidates=by_key.get(key,[])
+            if len(candidates)>1:
+                matches=[x for x in candidates if x['source_instrument']==r[mc[0]]]
+                require(len(matches)==1,'DUPLICATE_BALANCE_KEY')
+                matched=matches[0]
+            else:matched=candidates[0] if candidates else None
+            entry={'isin':code,'source_instrument':r[mc[0]],'instrument_type':matched['instrument_type'] if matched else None,'venue':key[1],'date':day.isoformat(),'quantity':amount,'operation_type':r[mc[4]],'comment':r.get(mc[5]),'operation_id':None,'identity_status':'REVIEW_ID_NOT_PROVEN','source_row':rn}
+            if matched:
+                sums[matched['source_row']]+=amount
+            else:
+                entry['balance_link_status']='ZERO_NET_GROUP_REVIEW'
+            movements.append(entry);by_movement[key].append(entry)
         require(boundary,'MISSING_MOVEMENT_END');require(movements,'EMPTY_MOVEMENT_SECTION')
-        for key,row in by_key.items():require(sums[key]==row['change'],'MOVEMENT_QUANTITY_MISMATCH')
-        movement_status='PRESENT_RECONCILED'
+        for key,group in by_movement.items():
+            if key not in by_key:
+                # Preserve actual movements only. Absence of a balance is not a
+                # zero opening/closing balance or proof of instrument class.
+                require(len(group)>=2 and len({x['source_instrument'] for x in group})==1 and all(x['quantity']!=0 for x in group) and sum(x['quantity'] for x in group)==0,'MOVEMENT_WITHOUT_BALANCE')
+                zero_net_groups+=1
+        for key,group in duplicate_groups.items():
+            linked=by_movement[key]
+            # Exact observed two-leg conversion, not a generic duplicate merge.
+            require(len(group)==len(linked)==2 and len({x['instrument_type'] for x in group})==1 and all(x['operation_type']=='Конвертация ЦБ' for x in linked) and linked[0]['date']==linked[1]['date'],'DUPLICATE_BALANCE_KEY')
+            old=[x for x in group if x['incoming']>0 and x['outgoing']==x['planned']==0 and x['change']==-x['incoming']]
+            new=[x for x in group if x['incoming']==0 and x['outgoing']==x['planned']>0 and x['change']==x['outgoing']]
+            require(len(old)==len(new)==1 and len({x['source_instrument'] for x in linked})==2,'DUPLICATE_BALANCE_KEY')
+            for x in group:
+                x['balance_identity_status']='CONVERSION_LABEL_REVIEW'
+            for x in linked:
+                x['balance_link_status']='CONVERSION_LABEL_REVIEW'
+            conversion_groups+=1
+        for row in balances:require(sums[row['source_row']]==row['change'],'MOVEMENT_QUANTITY_MISMATCH')
+        movement_status='PRESENT_RECONCILED_WITH_SCOPE_REVIEW' if zero_net_groups or conversion_groups else 'PRESENT_RECONCILED'
     else:
         # A missing section is never assumed to be zero solely from omission.
+        require(not duplicate_groups,'DUPLICATE_BALANCE_KEY')
         notices=[single(r) for _,r,_ in rows[after_total:] if single(r) and single(r).startswith(FOOTER)]
         require(len(notices)==1 and MOVEMENT in notices[0],'MISSING_MOVEMENT_COVERAGE_NOTICE')
         rest=next((r for _,r,_ in rows[after_total:] if r),None)
@@ -104,7 +136,7 @@ def parse_rows(rows,digest):
         require(not any(set(MOVEMENT_HEADER)<=set(r.values()) for _,r,_ in rows[after_total:]),'ORPHAN_MOVEMENT_HEADER')
         require(all(r['change']==0 for r in balances),'MISSING_MOVEMENT_WITH_CHANGE')
         movement_status='NOT_REPORTED_ZERO_NET_CHANGE'
-    return {'status':'SECURITIES_QUANTITIES_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':balances,'movements':movements,'movement_status':movement_status,'scope_status':'QUANTITIES_ONLY_VALUATIONS_AND_OTHER_SECTIONS_NOT_VERIFIED','write_authorized':False}
+    return {'status':'SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW' if zero_net_groups or conversion_groups else 'SECURITIES_QUANTITIES_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':balances,'movements':movements,'movement_status':movement_status,'zero_net_groups':zero_net_groups,'conversion_groups':conversion_groups,'scope_status':'QUANTITIES_ONLY_VALUATIONS_AND_OTHER_SECTIONS_NOT_VERIFIED','write_authorized':False}
 
 def parse_broker_securities(data):
     try:
