@@ -24,6 +24,10 @@ class PreviewTests(unittest.TestCase):
         with patch.object(p,'parse_broker_cash',return_value=ok('CASH_SECTIONS_RECONCILED',balances=[{}],movements=[])),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED',balances=[{}],movements=[],broker_subaccount='different')),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
             r=p.preview_document('broker',DATA)
         self.assertIn('BROKER_SECTION_IDENTITY_MISMATCH',r['issues']);self.assertEqual(r['sections']['cash']['counts']['balances'],0)
+    def test_cash_informational_not_posting(self):
+        with patch.object(p,'parse_broker_cash',return_value=ok('CASH_SECTIONS_RECONCILED',balances=[{}],movements=[{}],informational_movements=[{'cash_effect':'INFORMATIONAL_NOT_SEPARATE_CASH_POSTING'}])),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED',balances=[],movements=[])),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
+            r=p.preview_document('broker',DATA)
+        self.assertEqual(r['status'],'PREVIEW_SECTIONS_VALIDATED');self.assertEqual(r['sections']['cash']['counts']['movements'],1);self.assertEqual(r['sections']['cash']['informational_movement_count'],1)
     def test_cash_cent_review_retains_counts(self):
         with patch.object(p,'parse_broker_cash',return_value=ok('CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW',balances=[{}],movements=[{}],representation_review_rows=1,raw_mismatch_groups=1)),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED',balances=[],movements=[])),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
             r=p.preview_document('broker',DATA)
