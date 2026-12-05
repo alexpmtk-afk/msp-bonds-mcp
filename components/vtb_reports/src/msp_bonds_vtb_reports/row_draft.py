@@ -80,7 +80,7 @@ def draft_document(family,data):
     """
     def fail(reason):return {'status':'DRAFT_BLOCKED','reason':reason,'rows':[],'write_authorized':False,'import_ready':False}
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_BYTES:return fail('INVALID_BYTES')
-    digest=sha256(data).hexdigest();rows=[];issues=[];accounts=set()
+    digest=sha256(data).hexdigest();rows=[];issues=[];accounts=set();informational_evidence=[]
     specs={
         'broker':(('cash',parse_broker_cash,('CASH_SECTIONS_RECONCILED','CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW')),('securities',parse_broker_securities,('SECURITIES_QUANTITIES_RECONCILED','SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW')),('ordinary_trades',parse_broker_trades,('TRADE_OBSERVATIONS_RECONCILED','TRADES_NOT_REPORTED'))),
         'depot':(('depot',parse_depot_statement,('PARSED_RECONCILED',)),),
@@ -103,6 +103,9 @@ def draft_document(family,data):
                 rows.append(_draft(table,section,digest,account,_position(record),variant,values,record,reasons|set(extra)))
                 if len(rows)>MAX_ROWS:raise ValueError('ROW_LIMIT')
             if section=='cash':
+                for info in r.get('informational_movements',[]):
+                    if info.get('cash_effect')!='INFORMATIONAL_NOT_SEPARATE_CASH_POSTING':return fail('INVALID_INFORMATIONAL_MOVEMENT')
+                    informational_evidence.append({'source_sha256':digest,'native_account':account,'source':_position(info),'evidence':deepcopy(info)})
                 for x in r['balances']:
                     for field,kind in [('outgoing_total','Исходящий итог по валюте'),('planned_total','Плановый исходящий итог по валюте')]:
                         add('Остатки денег',x,field,{'Валюта':x['currency'],'Дата и время среза':r['period_end'],'Вид остатка':kind,'Сумма':x[field],'Дата актуальности':r['period_end']},('DATE_ONLY','MARKET_COMPONENTS_RETAINED_IN_EVIDENCE'))
@@ -138,7 +141,7 @@ def draft_document(family,data):
             rows.append(_draft('Счета','metadata',digest,account,'report_metadata','native_account',values,{'source_namespace':account[0],'native_ids':account[1:],'period':period}, {'NATIVE_ACCOUNT_NOT_ALIAS'}))
         if len({x['observation_id'] for x in rows})!=len(rows):return fail('DUPLICATE_SOURCE_OCCURRENCE')
         return {'status':'DRAFT_REVIEW_ONLY','rows':rows,'counts':dict(Counter(x['table'] for x in rows)),
-                'issues':issues,'source_sha256':digest,'write_authorized':False,'import_ready':False}
+                'issues':issues,'informational_evidence':informational_evidence,'source_sha256':digest,'write_authorized':False,'import_ready':False}
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return fail('INVALID_PARSER_OUTPUT')
 
 
@@ -147,7 +150,7 @@ def summarize_drafts(results,headers):
     def fail(reason):return {'status':'DRAFT_SUMMARY_BLOCKED','reason':reason,'write_authorized':False,'import_ready':False}
     if not schema_matches(headers):return fail('SCHEMA_MISMATCH')
     if not isinstance(results,(list,tuple)) or not 0<len(results)<=MAX_DOCUMENTS:return fail('DOCUMENT_LIMIT')
-    seen=set();docs=set();counts=Counter();reasons=Counter();blocked=0
+    seen=set();docs=set();counts=Counter();reasons=Counter();blocked=0;info_count=0
     try:
         for r in results:
             if r.get('write_authorized') is not False or r.get('import_ready') is not False:return fail('INVALID_DRAFT_CONTRACT')
@@ -156,10 +159,11 @@ def summarize_drafts(results,headers):
             digest=r['source_sha256']
             if digest in docs:return fail('DUPLICATE_DOCUMENT_DRAFT')
             docs.add(digest)
+            info_count+=len(r.get('informational_evidence',[]))
             for row in r['rows']:
                 tab=row['table'];cells=row['cells'];ref=row['observation_id']
                 if ref in seen or tuple(cells)!=SCHEMA[tab] or row.get('write_authorized') is not False or cells['SHA-256 отчёта']!=digest or any(cells.get(k) is not None for k in ('Ключ записи','Хеш данных','Ключ счёта','Дата импорта')):return fail('INVALID_DRAFT_ROW')
                 seen.add(ref);counts[tab]+=1;reasons.update(row['review_reasons'])
                 if len(seen)>MAX_ROWS:return fail('ROW_LIMIT')
-        return {'status':'DRAFT_SUMMARY_REVIEW_ONLY','documents':len(docs),'blocked_documents':blocked,'counts':dict(counts),'review_reasons':dict(reasons),'total_rows':sum(counts.values()),'business_records_approved':0,'write_authorized':False,'import_ready':False}
+        return {'status':'DRAFT_SUMMARY_REVIEW_ONLY','documents':len(docs),'blocked_documents':blocked,'counts':dict(counts),'review_reasons':dict(reasons),'total_rows':sum(counts.values()),'informational_observations':info_count,'business_records_approved':0,'write_authorized':False,'import_ready':False}
     except (ValueError,TypeError,KeyError,AttributeError):return fail('INVALID_DRAFT_CONTRACT')
