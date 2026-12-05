@@ -16,6 +16,11 @@ NEXT = 'Отчёт об остатках ценных бумаг'
 CASH_HEADER = ('Валюта', 'Входящий остаток денежных средств', 'Изменение за период', 'Исходящий остаток денежных средств', 'Плановый исходящий остаток')
 MOVEMENT_HEADER = ('Дата', 'Сумма', 'Валюта', 'Тип операции', 'Комментарий')
 
+# Bank footnote, verified on the original documents; exact normalized text
+# fingerprint, not fuzzy matching or an arbitrary tolerance.
+REPO_INFO_COMMENT='Разница между суммами по специальным сделкам РЕПО1'
+REPO_INFO_NOTE_SHA256='953409963b5038076261eb3cbb53d2473ba99bcf02776358be49804097eea7ac'
+
 class Review(ValueError):
     pass
 
@@ -122,14 +127,21 @@ def parse_rows(rows, digest):
         balances[cur]={'currency':cur,'incoming_by_market':dict(zip(MARKETS,v[:3])),'incoming_total':v[3],'change':v[4],'outgoing_by_market':dict(zip(MARKETS,v[5:8])),'outgoing_total':v[8],'planned_total':v[9],'source_row':rn}
     require(balances and valuation_seen,'INCOMPLETE_BALANCES')
     dcol,acol,ccol,tcol,xcol=exact_header(rows[b+1][1],MOVEMENT_HEADER)
-    movements=[];market=None;seen_markets=set();sums=defaultdict(Decimal)
+    movements=[];informational_movements=[];market=None;seen_markets=set();sums=defaultdict(Decimal)
+    note_rows=[rn for rn,r,_ in rows[c:] for v in r.values() if sha256(v.encode('utf-8')).hexdigest()==REPO_INFO_NOTE_SHA256]
+    require(len(note_rows)<=1,'DUPLICATE_REPO_INFORMATION_NOTE')
     for rn,r,dates in rows[b+2:c]:
         if not r:continue
         if len(r)==1 and r.get(dcol) in MARKETS:
             market=r[dcol];require(market not in seen_markets,'DUPLICATE_MARKET');seen_markets.add(market);continue
         require(market and {dcol,acol,ccol,tcol}<=set(r)<=set((dcol,acol,ccol,tcol,xcol)) and dcol in dates,'UNKNOWN_MOVEMENT_ROW')
-        day=excel_date(r[dcol]);require(start<=day<=end,'MOVEMENT_OUTSIDE_PERIOD');cur=r[ccol];require(cur in balances,'MOVEMENT_CURRENCY_UNKNOWN');amount=decimal(r[acol]);sums[cur,market]+=amount
-        movements.append({'date':day.isoformat(),'amount':amount,'currency':cur,'operation_type':r[tcol],'comment':r.get(xcol),'market':market,'operation_id':None,'source_row':rn,'identity_status':'REVIEW_ID_NOT_PROVEN'})
+        day=excel_date(r[dcol]);require(start<=day<=end,'MOVEMENT_OUTSIDE_PERIOD');cur=r[ccol];require(cur in balances,'MOVEMENT_CURRENCY_UNKNOWN');amount=decimal(r[acol])
+        entry={'date':day.isoformat(),'amount':amount,'currency':cur,'operation_type':r[tcol],'comment':r.get(xcol),'market':market,'operation_id':None,'source_row':rn,'identity_status':'REVIEW_ID_NOT_PROVEN'}
+        if r.get(xcol)==REPO_INFO_COMMENT:
+            require(len(note_rows)==1 and r[tcol]=='Вознаграждение брокера','REPO_INFORMATION_NOTE_OR_TYPE_UNVERIFIED')
+            informational_movements.append(dict(entry,cash_effect='INFORMATIONAL_NOT_SEPARATE_CASH_POSTING',source_note_row=note_rows[0],source_note_sha256=REPO_INFO_NOTE_SHA256))
+        else:
+            sums[cur,market]+=amount;movements.append(entry)
     # Keep original amounts exactly. An observed RUB/RUR representation
     # residual may be separately reconciled in kopecks, never silently rounded
     # into a business value or treated as a financial-write approval.
@@ -171,7 +183,7 @@ def parse_rows(rows, digest):
         for row,delta in rounded_review_rows:
             row['amount_representation_status']='SUBCENT_REVIEW'
             row['amount_representation_delta']=delta
-    return {'status':'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW' if raw_mismatches else 'CASH_SECTIONS_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':list(balances.values()),'movements':movements,'representation_review_rows':len(rounded_review_rows) if raw_mismatches else 0,'raw_mismatch_groups':len(raw_mismatches),'scope_status':'CASH_ONLY_OTHER_SECTIONS_NOT_PARSED','write_authorized':False}
+    return {'status':'CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW' if raw_mismatches else 'CASH_SECTIONS_RECONCILED','source_sha256':digest,'source_sheet':'brokerage_report','period_start':start.isoformat(),'period_end':end.isoformat(),'broker_agreement':account,'broker_subaccount':subaccount,'balances':list(balances.values()),'movements':movements,'informational_movements':informational_movements,'representation_review_rows':len(rounded_review_rows) if raw_mismatches else 0,'raw_mismatch_groups':len(raw_mismatches),'scope_status':'CASH_ONLY_OTHER_SECTIONS_NOT_PARSED','write_authorized':False}
 
 
 def parse_broker_cash(data):
