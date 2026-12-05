@@ -24,6 +24,18 @@ class PreviewTests(unittest.TestCase):
         with patch.object(p,'parse_broker_cash',return_value=ok('CASH_SECTIONS_RECONCILED',balances=[{}],movements=[])),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED',balances=[{}],movements=[],broker_subaccount='different')),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
             r=p.preview_document('broker',DATA)
         self.assertIn('BROKER_SECTION_IDENTITY_MISMATCH',r['issues']);self.assertEqual(r['sections']['cash']['counts']['balances'],0)
+    def test_cash_cent_review_retains_counts(self):
+        with patch.object(p,'parse_broker_cash',return_value=ok('CASH_RECONCILED_AT_CENT_WITH_RAW_REVIEW',balances=[{}],movements=[{}],representation_review_rows=1,raw_mismatch_groups=1)),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED',balances=[],movements=[])),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
+            r=p.preview_document('broker',DATA)
+        self.assertEqual(r['status'],'PREVIEW_REVIEW_REQUIRED');self.assertIn('cash:RAW_SUBCENT_REPRESENTATION_REVIEW',r['issues']);self.assertEqual(r['sections']['cash']['counts']['movements'],1);self.assertFalse(r['write_authorized'])
+    def test_securities_scope_review_retains_counts(self):
+        with patch.object(p,'parse_broker_cash',return_value=ok('CASH_SECTIONS_RECONCILED',balances=[],movements=[])),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW',balances=[{}],movements=[{}]*4,zero_net_groups=1,conversion_groups=1)),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
+            r=p.preview_document('broker',DATA)
+        self.assertEqual(r['status'],'PREVIEW_REVIEW_REQUIRED');self.assertEqual(r['sections']['securities']['counts']['movements'],4);self.assertIn('securities:ZERO_NET_GROUP_SCOPE_REVIEW',r['issues']);self.assertIn('securities:CONVERSION_IDENTITY_REVIEW',r['issues']);self.assertFalse(r['import_ready'])
+    def test_securities_scope_invalid_count(self):
+        with patch.object(p,'parse_broker_cash',return_value=ok('CASH_SECTIONS_RECONCILED',balances=[],movements=[])),patch.object(p,'parse_broker_securities',return_value=ok('SECURITIES_QUANTITIES_RECONCILED_WITH_SCOPE_REVIEW',balances=[{}],movements=[{}],zero_net_groups=1,conversion_groups=0)),patch.object(p,'parse_broker_trades',return_value=ok('TRADES_NOT_REPORTED',trades=[])):
+            r=p.preview_document('broker',DATA)
+        self.assertEqual(r['sections']['securities']['counts']['movements'],0);self.assertEqual(r['status'],'PREVIEW_REVIEW_REQUIRED')
     def test_payout_review(self):
         with patch.object(p,'parse_payout_pdf',return_value=ok('PAYOUT_TOTALS_RECONCILED_WITH_UNIT_REVIEW',payments=[{}]*3,unit_review_rows=2)):
             r=p.preview_document('payout',DATA)
