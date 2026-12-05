@@ -42,6 +42,22 @@ def _fingerprint(row):
     return payload_hash({k: v for k, v in row.items() if k not in EXCLUDE})
 
 
+# The two exact source phrases were observed for the same operation type,
+# currency and market in overlapping reports. Not a general fuzzy match.
+COMMISSION_COMMENTS=frozenset((
+    'Комиссия Банка за проведение расчетов по заключенным сделкам на Основном рынке',
+    'Комиссия Банка за расчёт по сделкам на Основном рынке',
+))
+
+
+def _comment_variant_fingerprint(row):
+    if (row.get('operation_type')=='Вознаграждение брокера'
+        and row.get('market')=='Основной рынок' and row.get('currency')=='RUR'
+        and row.get('comment') in COMMISSION_COMMENTS):
+        return _fingerprint(dict(row,comment='VTB_OBSERVED_SETTLEMENT_COMMISSION_COMMENT_V1'))
+    return _fingerprint(row)
+
+
 def _id(section, row):
     if section == 'ordinary_trades':
         keys = ('broker_trade_id',)
@@ -72,6 +88,13 @@ def _compare(section, a, b, lo, hi):
         x, y = multiset(a), multiset(b)
         result['matching_observations'] = sum((x & y).values())
         result['unmatched_observations'] = sum((x-y).values()) + sum((y-x).values())
+        if section=='cash':
+            # Keep raw matching counts; report only the additional evidence.
+            # Counter arithmetic protects repeated legitimate operations.
+            nx=Counter(_comment_variant_fingerprint(r) for r in a if lo<=_day(r['date'])<=hi)
+            ny=Counter(_comment_variant_fingerprint(r) for r in b if lo<=_day(r['date'])<=hi)
+            result['comment_variant_matches']=sum((nx&ny).values())-result['matching_observations']
+            result['unmatched_after_comment_review']=sum((nx-ny).values())+sum((ny-nx).values())
     else:
         x, y = _id_groups(section, a, lo, hi), _id_groups(section, b, lo, hi)
         for k in x.keys() | y.keys():
