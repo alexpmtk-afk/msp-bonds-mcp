@@ -174,7 +174,7 @@ def plan_cash_balances(results, *, account_header, account_rows, cash_header, ca
         for key,ref in existing_provenance.items():
             if ref not in {(x[1]['SHA-256 отчёта'],x[1]['Источник в отчёте']) for x in groups[key]}:
                 return fail('CASH_EXISTING_PROVENANCE_UNVERIFIED')
-        candidates=[]; by_ref={}; sources={}; review=[]
+        candidates=[]; by_ref={}; sources={}; review=[]; audit=[]
         for key, items in sorted(groups.items()):
             if any(x[3] for x in items):
                 reason='SOURCE_SECTION_REVIEW'
@@ -189,6 +189,7 @@ def plan_cash_balances(results, *, account_header, account_rows, cash_header, ca
             if reason:
                 holds[reason]+=len(items)
                 review.extend({'source_ref':x[0].source_ref,'reason':reason} for x in items)
+                audit.extend({'key':key,'sha256':x[1]['SHA-256 отчёта'],'locator':x[1]['Источник в отчёте'],'action':'REVIEW','reason':reason} for x in items)
                 continue
             items.sort(key=lambda x:(x[1]['SHA-256 отчёта'],x[0].source_ref))
             sources[key]=tuple((x[1]['SHA-256 отчёта'],x[1]['Источник в отчёте']) for x in items)
@@ -200,16 +201,18 @@ def plan_cash_balances(results, *, account_header, account_rows, cash_header, ca
         proposals=[]; decisions=Counter()
         for decision in plan.decisions:
             decisions[decision.action]+=1
+            c=by_ref[decision.source_ref]
+            audit.append({'key':c['Ключ записи'],'sha256':c['SHA-256 отчёта'],'locator':c['Источник в отчёте'],'action':decision.action,'reason':decision.reason})
             if decision.action=='ADD':
                 c=by_ref[decision.source_ref]
                 proposals.append({'cells':c,'source_observations':sources[c['Ключ записи']]})
             elif decision.action!='MATCH':
                 holds[decision.reason]+=1
                 review.append({'source_ref':decision.source_ref,'reason':decision.reason})
-        return {'status':'CASH_BALANCE_PROPOSAL_ONLY','proposals':proposals,'review':review,'decisions':dict(decisions),'review_reasons':dict(holds),'native_source_account_verified_observations':dict(linked),'other_observations_review':dict(remaining),'other_review_reasons':{k:dict(v) for k,v in other_reasons.items()},'source_documents':len(results),'snapshot_granularity':'REPORTED_PERIOD_END_DATE_ONLY','alias_approved':False,'write_authorized':False,'import_ready':False,'local_approval_required':True}
+        return {'status':'CASH_BALANCE_PROPOSAL_ONLY','proposals':proposals,'review':review,'audit':sorted(audit,key=lambda x:(x['sha256'],x['locator'],x['key'])),'decisions':dict(decisions),'review_reasons':dict(holds),'native_source_account_verified_observations':dict(linked),'other_observations_review':dict(remaining),'other_review_reasons':{k:dict(v) for k,v in other_reasons.items()},'source_documents':len(results),'snapshot_granularity':'REPORTED_PERIOD_END_DATE_ONLY','alias_approved':False,'write_authorized':False,'import_ready':False,'local_approval_required':True}
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,StopIteration):
         return fail('INVALID_CASH_BALANCE_EVIDENCE_OR_SNAPSHOT')
 
 
 def summarize_cash_plan(plan):
-    return {k:v for k,v in plan.items() if k not in ('proposals','review')} | {'proposed_rows':len(plan.get('proposals',())), 'review_observations':len(plan.get('review',()))}
+    return {k:v for k,v in plan.items() if k not in ('proposals','review','audit')} | {'proposed_rows':len(plan.get('proposals',())), 'review_observations':len(plan.get('review',()))}
