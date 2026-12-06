@@ -10,6 +10,7 @@ from .native_account_runtime import ID_RE, MAX_ARCHIVE_BYTES, read_account_snaps
 from .row_draft import draft_document, MAX_ROWS
 from .security_balance_audit import audit_security_balances, summarize_security_balance_audit
 from .structured_archive_runtime import FAMILY, MAX_REGISTRY_BYTES, _read_bounded, _registry, _verified_file
+from .security_scope_review import review_security_scope, summarize_security_scope
 
 
 def _blocked(reason):
@@ -35,7 +36,9 @@ def audit_registered_security_balances(root, registry_path, *, read_snapshot):
         result=audit_security_balances(drafts,account_header=a['header'],account_rows=a['existing_rows'],snapshots_complete=True)
         if sha256(_read_bounded(path,MAX_REGISTRY_BYTES)).hexdigest()!=digest:return _blocked('REGISTRY_CHANGED_DURING_READ')
         if result.get('status')!='SECURITY_BALANCE_EVIDENCE_ONLY':return summarize_security_balance_audit(result)
-        return summarize_security_balance_audit(result)|{'registry_digest':digest,'account_snapshot_digest':a['snapshot_digest'],'snapshot_version':a['snapshot_version']}
+        scope=review_security_scope(result)
+        if scope.get('status')!='SECURITY_SCOPE_REVIEW_ONLY':return _blocked('SECURITY_SCOPE_AUDIT_FAILED')
+        return summarize_security_balance_audit(result)|{'scope_review':summarize_security_scope(scope),'registry_digest':digest,'account_snapshot_digest':a['snapshot_digest'],'snapshot_version':a['snapshot_version']}
     except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return _blocked('ARCHIVE_OR_SNAPSHOT_INVALID')
     except Exception:return _blocked('READ_SERVICE_UNAVAILABLE')
 
