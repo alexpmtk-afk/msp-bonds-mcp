@@ -18,6 +18,11 @@ class SecurityRuntimeTests(unittest.TestCase):
     def audit(self,reader=None):return audit_registered_security_balances(self.root,self.reg,read_snapshot=reader or self.snapshot)
     def test_valid(self):
         p=self.audit();self.assertEqual(p['status'],'SECURITY_BALANCE_EVIDENCE_ONLY');self.assertEqual(p['observations'],2);self.assertEqual(p['snapshot_version'],'1');self.assertNotIn('audit',p);self.assertNotIn('TEST-VENUE',repr(p))
+    def test_scope_summary(self):
+        p=self.audit();self.assertEqual(p['scope_review']['isin_dispositions'],{'BOND_LABEL_REQUIRES_INDEPENDENT_CLASS':1});self.assertEqual(p['scope_review']['observations'],2);self.assertNotIn('worklist',p['scope_review']);self.assertNotIn('US0378331005',repr(p));self.assertFalse(p['scope_review']['corporate_scope_verified'])
+    def test_scope_failure(self):
+        with patch('msp_bonds_vtb_reports.security_balance_runtime.review_security_scope',return_value={'status':'SECURITY_SCOPE_REVIEW_BLOCKED'}):
+            self.assertEqual(self.audit()['reason'],'SECURITY_SCOPE_AUDIT_FAILED')
     def test_mutated_file(self):
         self.p.write_bytes(b'2');self.assertEqual(self.audit()['status'],'SECURITY_BALANCE_RUNTIME_BLOCKED')
     def test_registry_change(self):
