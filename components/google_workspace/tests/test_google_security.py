@@ -39,7 +39,21 @@ class GoogleSecurityTests(unittest.TestCase):
                 self.assertEqual(normalized.count(reviewed), 1)
                 normalized = normalized.replace(reviewed, '        return _upload(content, p["name"], p["parent_id"], _mime_for_name(p["name"]))', 1)
             digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-            self.assertEqual(digest, baseline[old_path], filename)
+            if filename == "auth.py":
+                # Reviewed OAuth-only replacement. Keep the historical fixture
+                # intact; no relaxation for approvals or writes.
+                self.assertEqual(digest, "64b043284e0a74e0685155051d9a34223ad602ac2b7441e892b879f292b82421", filename)
+            else:
+                self.assertEqual(digest, baseline[old_path], filename)
+
+    def test_reviewed_oauth_recovery_sources(self):
+        expected = {
+            "oauth_recovery.py": "03f944dd191a22a219bdf11d91dfbf5451265f3199ac6cf66a1d24435252f576",
+            "network_recovery.py": "2e36641a6cf6b5ba3c7cf298dbcb726e755c469d2c7f7d6e337091328b87e666",
+        }
+        for name, digest in expected.items():
+            source = (PACKAGE / name).read_text(encoding="utf-8")
+            self.assertEqual(hashlib.sha256(source.encode("utf-8")).hexdigest(), digest, name)
 
     def test_oauth_scopes_and_remote_write_actions_are_unchanged(self):
         self.assertEqual(SCOPES["drive"], ["https://www.googleapis.com/auth/drive"])

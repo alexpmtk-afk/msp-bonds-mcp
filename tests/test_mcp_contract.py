@@ -43,7 +43,7 @@ class ComponentLayoutTests(unittest.TestCase):
         self.assertEqual(
             child_names(google),
             {"__init__.py", "approvals.py", "auth.py", "cli.py", "identity.py",
-             "gmail_profile_diagnostic.py",
+             "gmail_profile_diagnostic.py", "oauth_recovery.py", "network_recovery.py",
              "utils.py", "workspace.py", "writes.py"},
         )
         vtb = VTB_ROOT / "src" / "msp_bonds_vtb_reports"
