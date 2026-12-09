@@ -1,0 +1,41 @@
+import json,tempfile,unittest
+from pathlib import Path
+from hashlib import sha256
+from unittest.mock import patch
+from msp_bonds_vtb_reports.security_balance_runtime import audit_registered_security_balances
+from msp_bonds_vtb_reports.structured_archive_runtime import FAMILY
+from test_security_balance_audit import broker,accounts,HEADER
+
+CAT=next(k for k,v in FAMILY.items() if v=='broker')
+
+class SecurityRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name);self.reg=self.root/'registry.json';self.p=self.root/CAT/'synthetic'/'file.xlsx';self.p.parent.mkdir(parents=True);self.p.write_bytes(b'1')
+        self.doc=broker();self.data=dict(status='OK',errors=[],total=1,records=[dict(archive_ref='V0001',relative_path=f'{CAT}/synthetic/file.xlsx',archive_category=CAT,detected_category=CAT,sha256=sha256(b'1').hexdigest(),size_bytes=1,drive_verification='MATCH',drive_file_id='fake',drive_parent_folder_id='fake',classification_status='CLASSIFIED',classification_outcome='PASS')]);self.save()
+        self.mock=patch('msp_bonds_vtb_reports.security_balance_runtime.draft_document',return_value=self.doc);self.mock.start();self.addCleanup(self.mock.stop)
+    def save(self):self.reg.write_text(json.dumps(self.data),encoding='utf-8')
+    def snapshot(self):return dict(header=HEADER,existing_rows=accounts([self.doc]),snapshot_complete=True,snapshot_digest='a'*64,snapshot_version='1',snapshot_modified='2026-01-01T00:00:00Z',sheet_id=1)
+    def audit(self,reader=None):return audit_registered_security_balances(self.root,self.reg,read_snapshot=reader or self.snapshot)
+    def test_valid(self):
+        p=self.audit();self.assertEqual(p['status'],'SECURITY_BALANCE_EVIDENCE_ONLY');self.assertEqual(p['observations'],2);self.assertEqual(p['snapshot_version'],'1');self.assertNotIn('audit',p);self.assertNotIn('TEST-VENUE',repr(p))
+    def test_scope_summary(self):
+        p=self.audit();self.assertEqual(p['scope_review']['isin_dispositions'],{'BOND_LABEL_REQUIRES_INDEPENDENT_CLASS':1});self.assertEqual(p['scope_review']['observations'],2);self.assertNotIn('worklist',p['scope_review']);self.assertNotIn('US0378331005',repr(p));self.assertFalse(p['scope_review']['corporate_scope_verified'])
+    def test_scope_failure(self):
+        with patch('msp_bonds_vtb_reports.security_balance_runtime.review_security_scope',return_value={'status':'SECURITY_SCOPE_REVIEW_BLOCKED'}):
+            self.assertEqual(self.audit()['reason'],'SECURITY_SCOPE_AUDIT_FAILED')
+    def test_mutated_file(self):
+        self.p.write_bytes(b'2');self.assertEqual(self.audit()['status'],'SECURITY_BALANCE_RUNTIME_BLOCKED')
+    def test_registry_change(self):
+        def read():self.data['changed']=True;self.save();return self.snapshot()
+        self.assertEqual(self.audit(read)['reason'],'REGISTRY_CHANGED_DURING_READ')
+    def test_bad_snapshot(self):self.assertEqual(self.audit(lambda:{})['reason'],'UNBOUND_ACCOUNT_SNAPSHOT')
+    def test_bad_snapshot_version(self):self.assertEqual(self.audit(lambda:self.snapshot()|{'snapshot_version':'bad'})['reason'],'UNBOUND_ACCOUNT_SNAPSHOT')
+    def test_missing_account(self):self.assertEqual(self.audit(lambda:self.snapshot()|{'existing_rows':[]})['reason'],'NATIVE_ACCOUNT_MATCH_REQUIRED')
+    def test_classification(self):
+        self.data['records'][0]['classification_outcome']='NEEDS_REVIEW';self.save();self.assertEqual(self.audit()['reason'],'REGISTRY_CLASSIFICATION_REVIEW')
+    def test_service_error_private(self):
+        def read():raise RuntimeError('private source data')
+        p=self.audit(read);self.assertEqual(p['reason'],'READ_SERVICE_UNAVAILABLE');self.assertNotIn('private source data',repr(p))
+    def test_unknown_root(self):self.assertEqual(audit_registered_security_balances(None,self.reg,read_snapshot=self.snapshot)['reason'],'ARCHIVE_NOT_CONFIGURED')
+
+if __name__=='__main__':unittest.main()

@@ -50,10 +50,48 @@ class ComponentLayoutTests(unittest.TestCase):
         self.assertEqual(
             child_names(vtb),
             {
-                "__init__.py", "archive.py", "archive_reconciliation.py", "classifier.py",
-                "gmail_discovery.py", "import_journal.py", "import_prepare.py",
-                "import_recovery.py", "mail_routing.py", "report_diagnostics.py",
-                "text_extraction.py", "vtb_mail_intake.py", "vtb_registry_refresh.py",
+                "__init__.py",
+                "archive.py",
+                "archive_reconciliation.py",
+                "broker_cash.py",
+                "broker_securities.py",
+                "broker_trades.py",
+                "cash_balance_batch.py",
+                "cash_balance_commit.py",
+                "cash_balance_plan.py",
+                "cash_balance_recovery.py",
+                "cash_balance_runtime.py",
+                "classifier.py",
+                "depot_pdf.py",
+                "depot_statement.py",
+                "depot_xlsx.py",
+                "gmail_discovery.py",
+                "historical_review.py",
+                "identity_audit.py",
+                "import_journal.py",
+                "import_prepare.py",
+                "import_recovery.py",
+                "mail_routing.py",
+                "native_account_commit.py",
+                "native_account_journal.py",
+                "native_account_plan.py",
+                "native_account_runtime.py",
+                "payout_pdf.py",
+                "record_reconciliation.py",
+                "report_diagnostics.py",
+                "report_register.py",
+                "report_register_commit.py",
+                "report_register_journal.py",
+                "report_register_recovery.py",
+                "row_draft.py",
+                "security_balance_audit.py",
+                "security_balance_runtime.py",
+                "security_scope_review.py",
+                "structured_archive_runtime.py",
+                "structured_preview.py",
+                "text_extraction.py",
+                "vtb_mail_intake.py",
+                "vtb_registry_refresh.py",
             },
         )
         telegram = TELEGRAM_ROOT / "src" / "msp_bonds_telegram"
@@ -210,11 +248,13 @@ class ComponentLayoutTests(unittest.TestCase):
             (ROOT / "tests" / "fixtures" / "mcp_tools_research_draft.json").read_text(encoding="utf-8")
         )
         self.assertEqual(len(current_by_name), 26)
-        self.assertEqual(len(actual_by_name), 30)
+        self.assertEqual(len(actual_by_name), 33)
         self.assertEqual(actual, draft_expected)
         self.assertEqual(set(actual_by_name) - set(current_by_name),
                          {"bond_review_observations", "bond_read_observations",
-                          "bond_save_observations", "bond_research_store_status"})
+                          "bond_save_observations", "bond_research_store_status",
+                          "preview_vtb_report_register", "prepare_vtb_report_register",
+                          "reconcile_vtb_report_register"})
         self.assertEqual(
             {name: actual_by_name[name] for name in original_by_name},
             original_by_name,

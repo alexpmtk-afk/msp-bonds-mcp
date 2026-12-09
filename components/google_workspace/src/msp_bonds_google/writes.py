@@ -75,6 +75,24 @@ def execute(plan_id: str) -> dict:
     plan = consume_approved(plan_id)
     action, p = plan["action"], plan["params"]
 
+    if action == "vtb_report_register_append":
+        from msp_bonds_vtb_reports.report_register_commit import execute_home_register_append
+        return execute_home_register_append(p, plan_id)
+
+    if action == "vtb_cash_journal_finalize":
+        from msp_bonds_vtb_reports.cash_balance_recovery import execute_home_cash_recovery
+        return execute_home_cash_recovery(p, plan_id)
+
+    if action == "vtb_cash_balances_append":
+        from msp_bonds_vtb_reports.cash_balance_commit import execute_home_cash_append
+        return execute_home_cash_append(p, plan_id)
+
+    if action == "vtb_native_accounts_append":
+        # Global switch and one-time local approval have already been checked.
+        # The scoped adapter re-derives exact source rows and complete snapshot.
+        from msp_bonds_vtb_reports.native_account_commit import execute_home_account_append
+        return execute_home_account_append(p, plan_id)
+
     if action == "drive_create_text":
         return _upload(p["text"].encode("utf-8"), p["name"], p["parent_id"], "text/plain")
 

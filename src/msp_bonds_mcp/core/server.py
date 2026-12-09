@@ -234,6 +234,27 @@ def refresh_vtb_archive_registry() -> dict:
 
 
 @mcp.tool()
+def preview_vtb_report_register() -> dict:
+    """Read verified archive metadata and compare the complete configured report register. No writes or approval creation."""
+    from msp_bonds_vtb_reports.report_register import preview_home_report_register
+    return _safe(preview_home_report_register)
+
+
+@mcp.tool()
+def prepare_vtb_report_register(create_approval: bool = False) -> dict:
+    """Prepare a verified report register append; default preview only, optional pending local approval."""
+    from msp_bonds_vtb_reports.report_register_commit import prepare_home_register_append
+    return _safe(prepare_home_register_append, create_approval=create_approval)
+
+
+@mcp.tool()
+def reconcile_vtb_report_register(original_plan_id: str) -> dict:
+    """Reconcile a completed ambiguous register append from read-only Google evidence; only record a proven local recovery. Never replay."""
+    from msp_bonds_vtb_reports.report_register_recovery import reconcile_home_report_register
+    return _safe(reconcile_home_report_register, original_plan_id)
+
+
+@mcp.tool()
 def google_prepare_write(action: str, params_json: str) -> dict:
     """Prepare one Google change proposal; NO cloud write; owner must approve locally."""
     return _safe(propose, action, params_json)
