@@ -527,6 +527,22 @@
     }
   },
   {
+    "name": "reconcile_vtb_report_register",
+    "inputSchema": {
+      "properties": {
+        "original_plan_id": {
+          "title": "Original Plan Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "original_plan_id"
+      ],
+      "type": "object",
+      "title": "reconcile_vtb_report_registerArguments"
+    }
+  },
+  {
     "name": "refresh_vtb_archive_registry",
     "inputSchema": {
       "properties": {},

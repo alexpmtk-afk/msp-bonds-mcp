@@ -248,6 +248,13 @@ def prepare_vtb_report_register(create_approval: bool = False) -> dict:
 
 
 @mcp.tool()
+def reconcile_vtb_report_register(original_plan_id: str) -> dict:
+    """Reconcile a completed ambiguous register append from read-only Google evidence; only record a proven local recovery. Never replay."""
+    from msp_bonds_vtb_reports.report_register_recovery import reconcile_home_report_register
+    return _safe(reconcile_home_report_register, original_plan_id)
+
+
+@mcp.tool()
 def google_prepare_write(action: str, params_json: str) -> dict:
     """Prepare one Google change proposal; NO cloud write; owner must approve locally."""
     return _safe(propose, action, params_json)

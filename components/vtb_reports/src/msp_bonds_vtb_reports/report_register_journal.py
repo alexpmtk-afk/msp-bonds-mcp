@@ -37,7 +37,13 @@ def run_logged(path, plan_id, intent, operation):
                 """SELECT 1 FROM events s LEFT JOIN events e
                    ON e.plan_id=s.plan_id AND e.phase='END'
                    WHERE s.phase='START' AND (e.status IS NULL OR e.status IN
-                   ('REPORT_REGISTER_OUTCOME_UNKNOWN','REPORT_REGISTER_READBACK_REVIEW')) LIMIT 1"""
+                   ('REPORT_REGISTER_OUTCOME_UNKNOWN','REPORT_REGISTER_READBACK_REVIEW'))
+                   AND NOT EXISTS (SELECT 1 FROM events r WHERE r.plan_id=s.plan_id
+                       AND r.phase='RECOVERY' AND r.status='REPORT_REGISTER_RECOVERY_VERIFIED'
+                       AND r.intent_hash=s.intent_hash AND r.candidate_count=s.candidate_count
+                       AND r.written=s.candidate_count
+                       AND e.status IN ('REPORT_REGISTER_OUTCOME_UNKNOWN','REPORT_REGISTER_READBACK_REVIEW'))
+                   LIMIT 1"""
             ).fetchone()
             if unresolved:
                 return {'status':'REPORT_REGISTER_BLOCKED','reason':'PRIOR_OUTCOME_REQUIRES_RECONCILIATION',
