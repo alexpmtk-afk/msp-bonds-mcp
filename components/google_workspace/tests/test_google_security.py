@@ -30,6 +30,18 @@ class GoogleSecurityTests(unittest.TestCase):
                 "from msp_bonds_mcp.core.paths import runtime_dir",
                 "from ...core.paths import runtime_dir",
             )
+            # Only the new exact, separately approved register action is added.
+            if filename == "approvals.py":
+                register_validator = "    if action == \"vtb_report_register_append\":\n        try:\n            from msp_bonds_vtb_reports.report_register_commit import validate_intent\n            validate_intent(payload)\n        except (ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:\n            raise InputError(\"Invalid report register append plan\") from exc\n        return\n"
+                self.assertEqual(normalized.count(register_validator), 1)
+                normalized = normalized.replace(register_validator, "", 1)
+                register_allow = "\"gmail_add_labels\", \"vtb_native_accounts_append\", \"vtb_cash_balances_append\", \"vtb_cash_journal_finalize\", \"vtb_report_register_append\","
+                self.assertEqual(normalized.count(register_allow), 1)
+                normalized = normalized.replace(register_allow, "\"gmail_add_labels\", \"vtb_native_accounts_append\", \"vtb_cash_balances_append\", \"vtb_cash_journal_finalize\",", 1)
+            if filename == "writes.py":
+                register_dispatch = "    if action == \"vtb_report_register_append\":\n        from msp_bonds_vtb_reports.report_register_commit import execute_home_register_append\n        return execute_home_register_append(p, plan_id)\n\n"
+                self.assertEqual(normalized.count(register_dispatch), 1)
+                normalized = normalized.replace(register_dispatch, "", 1)
             # Only the exact previously reviewed VTB branches may differ from
             # main. After stripping them the original baseline still applies.
             if filename == "approvals.py":
@@ -75,7 +87,7 @@ class GoogleSecurityTests(unittest.TestCase):
             "drive_create_text", "drive_upload_staged", "drive_replace_text",
             "drive_move", "drive_trash", "docs_replace_all", "sheets_update_values",
             "gmail_add_labels", "vtb_native_accounts_append",
-            "vtb_cash_balances_append", "vtb_cash_journal_finalize",
+            "vtb_cash_balances_append", "vtb_cash_journal_finalize", "vtb_report_register_append",
         })
 
 

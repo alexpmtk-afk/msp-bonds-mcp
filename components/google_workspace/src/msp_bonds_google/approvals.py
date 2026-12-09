@@ -17,7 +17,7 @@ from msp_bonds_mcp.core.paths import runtime_dir
 ALLOWED_ACTIONS = {
     "drive_create_text", "drive_upload_staged", "drive_replace_text",
     "drive_move", "drive_trash", "docs_replace_all", "sheets_update_values",
-    "gmail_add_labels", "vtb_native_accounts_append", "vtb_cash_balances_append", "vtb_cash_journal_finalize",
+    "gmail_add_labels", "vtb_native_accounts_append", "vtb_cash_balances_append", "vtb_cash_journal_finalize", "vtb_report_register_append",
 }
 
 
@@ -45,6 +45,13 @@ def _check_payload(action: str, payload: dict):
         raise InputError("Unknown or forbidden Google write action")
     if not isinstance(payload, dict):
         raise InputError("Write parameters must be a JSON object")
+    if action == "vtb_report_register_append":
+        try:
+            from msp_bonds_vtb_reports.report_register_commit import validate_intent
+            validate_intent(payload)
+        except (ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:
+            raise InputError("Invalid report register append plan") from exc
+        return
     if action == "vtb_cash_journal_finalize":
         try:
             from msp_bonds_vtb_reports.cash_balance_recovery import validate_intent

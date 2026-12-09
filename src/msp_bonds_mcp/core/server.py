@@ -241,6 +241,13 @@ def preview_vtb_report_register() -> dict:
 
 
 @mcp.tool()
+def prepare_vtb_report_register(create_approval: bool = False) -> dict:
+    """Prepare a verified report register append; default preview only, optional pending local approval."""
+    from msp_bonds_vtb_reports.report_register_commit import prepare_home_register_append
+    return _safe(prepare_home_register_append, create_approval=create_approval)
+
+
+@mcp.tool()
 def google_prepare_write(action: str, params_json: str) -> dict:
     """Prepare one Google change proposal; NO cloud write; owner must approve locally."""
     return _safe(propose, action, params_json)

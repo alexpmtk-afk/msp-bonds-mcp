@@ -489,6 +489,20 @@
     }
   },
   {
+    "name": "prepare_vtb_report_register",
+    "inputSchema": {
+      "properties": {
+        "create_approval": {
+          "default": false,
+          "title": "Create Approval",
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "title": "prepare_vtb_report_registerArguments"
+    }
+  },
+  {
     "name": "preview_vtb_report_register",
     "inputSchema": {
       "properties": {},
