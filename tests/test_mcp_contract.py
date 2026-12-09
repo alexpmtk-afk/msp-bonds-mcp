@@ -80,6 +80,8 @@ class ComponentLayoutTests(unittest.TestCase):
                 "record_reconciliation.py",
                 "report_diagnostics.py",
                 "report_register.py",
+                "report_register_commit.py",
+                "report_register_journal.py",
                 "row_draft.py",
                 "security_balance_audit.py",
                 "security_balance_runtime.py",
