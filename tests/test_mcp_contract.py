@@ -210,11 +210,12 @@ class ComponentLayoutTests(unittest.TestCase):
             (ROOT / "tests" / "fixtures" / "mcp_tools_research_draft.json").read_text(encoding="utf-8")
         )
         self.assertEqual(len(current_by_name), 26)
-        self.assertEqual(len(actual_by_name), 30)
+        self.assertEqual(len(actual_by_name), 31)
         self.assertEqual(actual, draft_expected)
         self.assertEqual(set(actual_by_name) - set(current_by_name),
                          {"bond_review_observations", "bond_read_observations",
-                          "bond_save_observations", "bond_research_store_status"})
+                          "bond_save_observations", "bond_research_store_status",
+                          "preview_vtb_report_register"})
         self.assertEqual(
             {name: actual_by_name[name] for name in original_by_name},
             original_by_name,

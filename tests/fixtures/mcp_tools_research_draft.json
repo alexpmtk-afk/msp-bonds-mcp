@@ -489,6 +489,14 @@
     }
   },
   {
+    "name": "preview_vtb_report_register",
+    "inputSchema": {
+      "properties": {},
+      "type": "object",
+      "title": "preview_vtb_report_registerArguments"
+    }
+  },
+  {
     "name": "reconcile_vtb_imports",
     "inputSchema": {
       "properties": {
