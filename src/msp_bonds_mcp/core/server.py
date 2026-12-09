@@ -275,6 +275,34 @@ def bond_analyze(isin: str, check_moex: bool = False, include_ledger: bool = Fal
 
 
 @mcp.tool()
+def bond_review_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Validate a bounded JSON list of reported research notes; no persistence or fact verification."""
+    from .bond_dossier import review_bond_observations
+    return _safe(review_bond_observations, isin, policy_fingerprint, observations_json)
+
+
+@mcp.tool()
+def bond_read_observations(isin: str, policy_fingerprint: str, after_id: str = "", limit: int = 100) -> dict:
+    """Read a bounded page of unverified research notes from the explicitly enabled local store."""
+    from .bond_dossier import read_bond_observations
+    return _safe(read_bond_observations, isin, policy_fingerprint, after_id=after_id, limit=limit)
+
+
+@mcp.tool()
+def bond_save_observations(isin: str, policy_fingerprint: str, observations_json: str) -> dict:
+    """Append unverified observations under local authorization; never changes portfolio or Google data."""
+    from .bond_dossier import save_bond_observations
+    return _safe(save_bond_observations, isin, policy_fingerprint, observations_json)
+
+
+@mcp.tool()
+def bond_research_store_status() -> dict:
+    """Read local research database page accounting and free volume space; no cleanup."""
+    from msp_bonds_bond_search.observation_runtime import local_storage_status
+    return _safe(local_storage_status)
+
+
+@mcp.tool()
 def bond_search(max_items: int = 100, spreadsheet_id: str = "", fetch_all: bool = False) -> dict:
     """Explicitly requested read-only Smart-Lab listing screen; never writes portfolio data.
 
@@ -373,5 +401,8 @@ def bond_search(max_items: int = 100, spreadsheet_id: str = "", fetch_all: bool 
 @mcp.tool()
 def get_mcp_system_diagnostics(component: str = "core") -> dict:
     """Read-only source fingerprints and installed package versions."""
+    if component in ("google_network", "google_network_curl"):
+        from msp_bonds_google.network_recovery import network_status
+        return _safe(network_status, runtime_dir(), transport="requests" if component == "google_network" else "curl")
     from .diagnostics import collect_diagnostics
     return _safe(collect_diagnostics, component)

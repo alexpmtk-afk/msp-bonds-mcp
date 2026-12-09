@@ -7,9 +7,33 @@ import unittest
 from unittest.mock import patch
 
 from msp_bonds_mcp.core import bond_dossier
+from msp_bonds_bond_search.catalog import PolicySourceSnapshot, RULE_HEADERS, RESOURCE_HEADERS
+from msp_bonds_bond_search.routes import EVIDENCE_ROUTES
+from msp_bonds_bond_search.research_routes import _FIELDS
 
 ISIN = "RU000A10FGE6"
 STAMP = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.utc)
+
+
+def synthetic_snapshot():
+    """Exercise the real server plan instead of bypassing routing validation."""
+    names = {name for _, name, _ in bond_dossier.CHECKS}
+    names.update(name for _, groups in _FIELDS.values()
+                 for group in groups for name in EVIDENCE_ROUTES[group])
+    names.update("synthetic-extra-" + str(i) for i in range(26 - len(names)))
+    rules = [list(RULE_HEADERS)] + [
+        [str(i), "Synthetic topic", "Synthetic requirement", "Synthetic procedure",
+         "Synthetic reference", "ДЕЙСТВУЕТ", "Synthetic note"]
+        for i in range(1, 98)
+    ]
+    resources = [list(RESOURCE_HEADERS)] + [
+        ["Synthetic", name, "https://example.invalid/", "Synthetic purpose",
+         "Synthetic procedure", "Synthetic status", ""]
+        for name in sorted(names)
+    ]
+    return PolicySourceSnapshot.from_sheet_rows(
+        rules, resources, fetched_at=datetime.now(timezone.utc),
+    )
 
 
 class BondDossierMoexIntegrationTests(unittest.TestCase):
@@ -19,16 +43,10 @@ class BondDossierMoexIntegrationTests(unittest.TestCase):
         self.addCleanup(self.env_patch.stop)
         self.workspace_patch = patch(
             "msp_bonds_bond_search.google_source.load_from_existing_workspace",
-            return_value=object(),
+            return_value=synthetic_snapshot(),
         )
         self.workspace_patch.start()
         self.addCleanup(self.workspace_patch.stop)
-        self.plan_patch = patch.object(
-            bond_dossier, "build_plan",
-            return_value={"status": "RESEARCH_NOT_COMPLETED", "checks": []},
-        )
-        self.plan_patch.start()
-        self.addCleanup(self.plan_patch.stop)
 
     def _match(self, matched=True):
         return SimpleNamespace(
@@ -47,6 +65,9 @@ class BondDossierMoexIntegrationTests(unittest.TestCase):
                 result = bond_dossier.analyze_bond(ISIN)
         lookup.assert_not_called()
         facts.assert_not_called()
+        self.assertEqual(result["status"], "RESEARCH_NOT_COMPLETED")
+        self.assertEqual(result["routing_summary"]["routed_checks"], 27)
+        self.assertEqual(result["research_progress"]["verified_checks"], 0)
         self.assertEqual(result["moex_lookup"]["status"], "NOT_REQUESTED")
         self.assertEqual(result["moex_facts"]["status"], "NOT_REQUESTED")
 
@@ -58,6 +79,8 @@ class BondDossierMoexIntegrationTests(unittest.TestCase):
             ) as facts:
                 result = bond_dossier.analyze_bond(ISIN, check_moex=True)
         facts.assert_called_once()
+        self.assertEqual(result["status"], "RESEARCH_NOT_COMPLETED")
+        self.assertEqual(result["research_progress"]["verified_checks"], 0)
         self.assertEqual(result["moex_facts"]["status"], "DATA_RECEIVED")
         self.assertEqual(result["moex_facts"]["fields"]["isin"]["value"], ISIN)
 
