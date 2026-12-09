@@ -30,7 +30,19 @@ class GoogleSecurityTests(unittest.TestCase):
                 "from msp_bonds_mcp.core.paths import runtime_dir",
                 "from ...core.paths import runtime_dir",
             )
+            # Only the exact previously reviewed VTB branches may differ from
+            # main. After stripping them the original baseline still applies.
+            if filename == "approvals.py":
+                reviewed = "    if action == \"vtb_cash_journal_finalize\":\n        try:\n            from msp_bonds_vtb_reports.cash_balance_recovery import validate_intent\n            validate_intent(payload)\n        except (ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:\n            raise InputError(\"Invalid cash journal recovery plan\") from exc\n        return\n    if action == \"vtb_cash_balances_append\":\n        try:\n            from msp_bonds_vtb_reports.cash_balance_commit import validate_intent\n            validate_intent(payload)\n        except (ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:\n            raise InputError(\"Invalid cash balance append plan\") from exc\n        return\n    if action == \"vtb_native_accounts_append\":\n        # Narrow action; no arbitrary sheet/range parameters and no bypass of\n        # the ordinary pending/locally-approved/consumed lifecycle.\n        try:\n            from msp_bonds_vtb_reports.native_account_commit import validate_intent\n            validate_intent(payload)\n            if len(json.dumps(payload, ensure_ascii=False)) > 150_000:\n                raise ValueError(\"Plan too large\")\n        except (ValueError, TypeError, KeyError, ImportError) as exc:\n            raise InputError(\"Invalid native account append plan\") from exc\n        return\n"
+                self.assertEqual(normalized.count(reviewed), 1)
+                normalized = normalized.replace(reviewed, "", 1)
+                allowed = "\"gmail_add_labels\", \"vtb_native_accounts_append\", \"vtb_cash_balances_append\", \"vtb_cash_journal_finalize\","
+                self.assertEqual(normalized.count(allowed), 1)
+                normalized = normalized.replace(allowed, '"gmail_add_labels",', 1)
             if filename == "writes.py":
+                reviewed_vtb = "    if action == \"vtb_cash_journal_finalize\":\n        from msp_bonds_vtb_reports.cash_balance_recovery import execute_home_cash_recovery\n        return execute_home_cash_recovery(p, plan_id)\n\n    if action == \"vtb_cash_balances_append\":\n        from msp_bonds_vtb_reports.cash_balance_commit import execute_home_cash_append\n        return execute_home_cash_append(p, plan_id)\n\n    if action == \"vtb_native_accounts_append\":\n        # Global switch and one-time local approval have already been checked.\n        # The scoped adapter re-derives exact source rows and complete snapshot.\n        from msp_bonds_vtb_reports.native_account_commit import execute_home_account_append\n        return execute_home_account_append(p, plan_id)\n\n"
+                self.assertEqual(normalized.count(reviewed_vtb), 1)
+                normalized = normalized.replace(reviewed_vtb, "", 1)
                 # Exactly one previously introduced registry-refresh addition is permitted.
                 # Validate the entire reviewed file as well as the unchanged v0.3.0 fixture.
                 self.assertEqual(hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
@@ -62,7 +74,8 @@ class GoogleSecurityTests(unittest.TestCase):
         self.assertEqual(ALLOWED_ACTIONS, {
             "drive_create_text", "drive_upload_staged", "drive_replace_text",
             "drive_move", "drive_trash", "docs_replace_all", "sheets_update_values",
-            "gmail_add_labels",
+            "gmail_add_labels", "vtb_native_accounts_append",
+            "vtb_cash_balances_append", "vtb_cash_journal_finalize",
         })
 
 
