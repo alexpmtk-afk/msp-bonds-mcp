@@ -1,0 +1,139 @@
+"""Local comparison with complete reported CBR publication snapshots.
+
+Publication-day data is an observation, not an interval of validity. Do not
+derive issuer legal class from CFI, name, or registration-number heuristics.
+Historical gaps remain explicit. No external request includes a portfolio ISIN.
+"""
+from collections import Counter, defaultdict
+from datetime import date
+import re
+
+from . import cbr_reference_archive as cbr
+from .record_reconciliation import payload_hash
+from .security_scope_review import review_security_scope
+from .security_balance_audit import _isin
+
+MAX_PUBLICATIONS=100
+HEX=re.compile(r'[a-f0-9]{64}\Z')
+VERSION='cbr-publication-match-v1'
+IDENTITY=('cbr_id','registration','cfi','currency','inn','ogrn','issuer','issuer_country')
+
+
+def _day(value):
+    if not isinstance(value,str) or date.fromisoformat(value).isoformat()!=value:
+        raise ValueError('DATE_REQUIRED')
+    return value
+
+
+def compare_publications(audit,publications):
+    """Match exact identifiers; record earlier and later evidence separately.
+
+    Only results from the local cache/parser may be supplied by the internal
+    runtime. Unavailable or conflicting publications remain gaps. A later
+    publication must not backdate the instrument class.
+    """
+    def blocked(reason):
+        return {'status':'CBR_COMPARISON_BLOCKED','reason':reason,
+                'write_authorized':False,'import_ready':False}
+    try:
+        scope=review_security_scope(audit)
+        if scope.get('status')!='SECURITY_SCOPE_REVIEW_ONLY':
+            return blocked('NATIVE_AUDIT_REQUIRED')
+        if not isinstance(publications,(list,tuple)) or len(publications)>MAX_PUBLICATIONS:
+            return blocked('PUBLICATION_LIMIT')
+        wanted={x['isin'] for x in scope['worklist']}
+        dates={}
+        index=defaultdict(lambda:defaultdict(list))
+        skipped=Counter()
+        for p in publications:
+            day=_day(p['publication_date'])
+            status=p.get('status')
+            if status in ('CBR_CACHE_MISS','CBR_PUBLICATION_VERSION_CONFLICT'):
+                if day in dates:
+                    return blocked('DUPLICATE_PUBLICATION_DATE')
+                dates[day]=None;skipped[status]+=1
+                continue
+            if (status!='CBR_PUBLICATION_REPORTED_ONLY'
+                    or p.get('historical_validity_verified') is not False
+                    or p.get('corporate_scope_verified') is not False
+                    or p.get('write_authorized') is not False
+                    or p.get('import_ready') is not False):
+                return blocked('REPORTED_PUBLICATION_REQUIRED')
+            digest=p.get('artifact_sha256')
+            if not isinstance(digest,str) or not HEX.fullmatch(digest) or day in dates:
+                return blocked('PUBLICATION_IDENTITY_CONFLICT')
+            records=p.get('records')
+            if (not isinstance(records,list) or len(records)>cbr.MAX_ROWS
+                    or p.get('counts',{}).get('reported_rows')!=len(records)):
+                return blocked('PUBLICATION_ROW_COUNT')
+            dates[day]=digest
+            seen=set()
+            for row in records:
+                if (set(row)!=set(cbr.FIELDS)|{'source','source_url','publication_date','artifact_sha256','locator'}
+                        or row['source']!='CBR' or row['publication_date']!=day
+                        or row['artifact_sha256']!=digest
+                        or cbr._archive_date(row['source_url'])!=day
+                        or not isinstance(row['locator'],str) or not row['locator']
+                        or row['locator'] in seen):
+                    return blocked('PUBLICATION_ROW_BINDING')
+                seen.add(row['locator'])
+                isin=_isin(row['isin'])
+                if isin in wanted:
+                    if any(row[k] is not None and not isinstance(row[k],str) for k in IDENTITY):
+                        return blocked('REFERENCE_FIELD_TYPE')
+                    index[isin][day].append(row.copy())
+        days=sorted(dates)
+        groups={g['candidate_group_id']:g for g in audit['audit']}
+        decisions=[]
+        counts=Counter()
+        observation_counts=Counter()
+        for item in scope['worklist']:
+            isin=item['isin']
+            for g in item['groups']:
+                source=groups[g['group_id']]
+                source_days={_day(x['identity']['date']) for x in source['observations']}
+                if len(source_days)!=1:
+                    return blocked('GROUP_DATE_CONFLICT')
+                day=next(iter(source_days))
+                before=next((d for d in reversed(days) if d<=day),None)
+                after=next((d for d in days if d>day),None)
+                # Compare the nearest publication, not the nearest matching
+                # row. Missing or conflicting newer archives are not hidden.
+                matches=index[isin].get(before,[])
+                later=index[isin].get(after,[])
+                variants={payload_hash({k:r[k] for k in IDENTITY}) for r in matches}
+                if before is None:
+                    reason='NO_PUBLICATION_ON_OR_BEFORE_DATE'
+                elif dates[before] is None:
+                    reason='NEAREST_PUBLICATION_UNAVAILABLE'
+                elif not matches:
+                    reason='ISIN_NOT_REPORTED_IN_NEAREST_PUBLICATION'
+                elif len(variants)!=1:
+                    reason='PUBLICATION_IDENTITY_CONFLICT'
+                elif before==day:
+                    reason='SAME_DATE_IDENTITY_REPORTED'
+                else:
+                    reason='EARLIER_IDENTITY_REPORTED'
+                counts[reason]+=1
+                observation_counts[reason]+=len(source['observations'])
+                decisions.append({'group_id':g['group_id'],'isin':isin,'date':day,
+                                  'status':reason,'structural_status':g['structural_status'],
+                                  'publication_on_or_before':before,'publication_after':after,
+                                  'earlier_or_same_day_evidence':sorted(matches,key=lambda r:r['locator']),
+                                  'later_evidence':sorted(later,key=lambda r:r['locator'])})
+        if len(decisions)!=audit['candidate_groups'] or sum(observation_counts.values())!=audit['observations']:
+            return blocked('GROUP_COVERAGE')
+        return {'status':'CBR_IDENTITY_COMPARISON_ONLY','version':VERSION,
+                'publications_available':sum(v is not None for v in dates.values()),
+                'publication_gaps':dict(skipped),'groups':len(decisions),
+                'observations':sum(observation_counts.values()),
+                'group_dispositions':dict(counts),'observation_dispositions':dict(observation_counts),
+                'decisions':sorted(decisions,key=lambda d:d['group_id']),
+                'historical_validity_verified':False,'corporate_scope_verified':False,
+                'business_keys_approved':0,'write_authorized':False,'import_ready':False}
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        return blocked('INVALID_PUBLICATION_OR_AUDIT')
+
+
+def summarize_comparison(result):
+    return {k:v for k,v in result.items() if k!='decisions'}
