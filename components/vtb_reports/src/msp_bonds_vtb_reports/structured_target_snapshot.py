@@ -78,16 +78,34 @@ def canonical_rows(tab, rows):
     return result
 
 
-def _shape(api, spreadsheet_id):
+def _shape(api, spreadsheet_id, *, whole_workbook=False):
     response = api.get(spreadsheetId=spreadsheet_id,
                        fields='spreadsheetId,sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))').execute()
     if response.get('spreadsheetId') != spreadsheet_id:
         raise ValueError('WRONG_SPREADSHEET')
     tabs = {}
     seen = set()
+    all_ids = set()
+    workbook_cells = 0
     for item in response.get('sheets', []):
         p = item.get('properties', {})
         title = p.get('title')
+        if whole_workbook:
+            sid = p.get('sheetId')
+            kind = p.get('sheetType')
+            grid = p.get('gridProperties')
+            if type(sid) is not int or sid < 0 or sid in all_ids:
+                raise ValueError('WORKBOOK_SHEET_ID_INVALID')
+            all_ids.add(sid)
+            if kind in ('GRID', 'DATA_SOURCE'):
+                if not isinstance(grid, dict):
+                    raise ValueError('WORKBOOK_GRID_INVALID')
+                nr, nc = grid.get('rowCount'), grid.get('columnCount')
+                if type(nr) is not int or type(nc) is not int or min(nr, nc) < 1:
+                    raise ValueError('WORKBOOK_GRID_INVALID')
+                workbook_cells += nr * nc
+            elif kind != 'OBJECT' or grid:
+                raise ValueError('WORKBOOK_SHEET_TYPE_UNSUPPORTED')
         if title not in TARGETS:
             continue
         sid, grid = p.get('sheetId'), p.get('gridProperties', {})
@@ -101,20 +119,21 @@ def _shape(api, spreadsheet_id):
         seen.add(sid)
     if set(tabs) != set(TARGETS):
         raise ValueError('TARGET_TAB_MISSING')
-    return tabs
+    return (tabs, workbook_cells) if whole_workbook else tabs
 
 
 def _range(tab, first, last):
     return f"'{tab}'!A{first}:{_column(len(SCHEMA[tab]))}{last}"
 
 
-def read_structured_target_snapshots(*, service, drive_metadata, spreadsheet_id):
-    """Read every physical row of all six tabs at one stable Drive version."""
+def _read_snapshots(*, service, drive_metadata, spreadsheet_id, whole_workbook):
+    """Read all target rows, optionally binding total workbook capacity."""
     if not isinstance(spreadsheet_id, str) or not ID_RE.fullmatch(spreadsheet_id):
         raise ValueError('INVALID_SPREADSHEET_ID')
     before=_version(drive_metadata(spreadsheet_id),spreadsheet_id)
     api=service.spreadsheets()
-    grids=_shape(api,spreadsheet_id)
+    shape=_shape(api,spreadsheet_id,whole_workbook=whole_workbook)
+    grids, total_cells = shape if whole_workbook else (shape, None)
     pages=[]
     rows={t:[] for t in TARGETS}
     for tab in TARGETS:
@@ -139,7 +158,8 @@ def read_structured_target_snapshots(*, service, drive_metadata, spreadsheet_id)
                     or any(not isinstance(r,list) or len(r)>len(SCHEMA[tab]) for r in chunk)):
                 raise ValueError('TARGET_RANGE_INVALID')
             rows[tab].extend(chunk+[[] for _ in range(last-first+1-len(chunk))])
-    if _shape(api,spreadsheet_id)!=grids or _version(drive_metadata(spreadsheet_id),spreadsheet_id)!=before:
+    if (_shape(api,spreadsheet_id,whole_workbook=whole_workbook)!=shape
+            or _version(drive_metadata(spreadsheet_id),spreadsheet_id)!=before):
         raise ValueError('TARGET_SNAPSHOT_CHANGED')
     snapshots={}
     for tab in TARGETS:
@@ -153,7 +173,19 @@ def read_structured_target_snapshots(*, service, drive_metadata, spreadsheet_id)
             'snapshot_version':before[0],'snapshot_modified':before[1],
             'snapshot_digest':payload_hash({'grid':(sid,n,c),'header':SCHEMA[tab],'rows':canonical}),
         }
-    return snapshots
+    return (snapshots, total_cells) if whole_workbook else snapshots
+
+
+def read_structured_target_snapshots(*, service, drive_metadata, spreadsheet_id):
+    """Read every physical row of all six tabs at one stable Drive version."""
+    return _read_snapshots(service=service, drive_metadata=drive_metadata,
+                           spreadsheet_id=spreadsheet_id, whole_workbook=False)
+
+
+def read_structured_append_context(*, service, drive_metadata, spreadsheet_id):
+    """Read target grids and total capacity including every non-target sheet."""
+    return _read_snapshots(service=service, drive_metadata=drive_metadata,
+                           spreadsheet_id=spreadsheet_id, whole_workbook=True)
 
 
 def capacity_preview(snapshots, requested_counts=None):

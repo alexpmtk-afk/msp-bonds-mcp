@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from msp_bonds_vtb_reports.structured_target_snapshot import (
     TARGETS, NUMERIC, PAGE_ROWS, canonical_rows, capacity_preview,
-    read_structured_target_snapshots, _range,
+    read_structured_target_snapshots, read_structured_append_context, _range,
 )
 from msp_bonds_vtb_reports.row_draft import SCHEMA
 
@@ -117,6 +117,42 @@ class TargetSnapshotsTests(unittest.TestCase):
         self.api.values.return_value.batchGet.side_effect=incomplete
         with self.assertRaisesRegex(ValueError,'BATCH_RESPONSE_INCOMPLETE'):
             self.read()
+
+    def test_whole_workbook_capacity_includes_unrelated_grids(self):
+        self.shape['sheets'].append({'properties':{'title':'Other','sheetId':99,
+            'sheetType':'GRID','gridProperties':{'rowCount':100,'columnCount':25}}})
+        snapshots,cells=read_structured_append_context(service=self.service,
+            drive_metadata=self.metadata,spreadsheet_id=self.target)
+        self.assertEqual(set(snapshots),set(TARGETS))
+        self.assertEqual(cells,2500+sum(3*len(SCHEMA[t]) for t in TARGETS))
+        self.api.batchUpdate.assert_not_called()
+
+    def test_whole_workbook_capacity_rejects_missing_dimensions(self):
+        self.shape['sheets'].append({'properties':{'title':'Other','sheetId':99,
+            'sheetType':'GRID','gridProperties':{'rowCount':100}}})
+        with self.assertRaisesRegex(ValueError,'WORKBOOK_GRID_INVALID'):
+            read_structured_append_context(service=self.service,
+                drive_metadata=self.metadata,spreadsheet_id=self.target)
+
+    def test_whole_workbook_capacity_rejects_changed_geometry(self):
+        other={'properties':{'title':'Other','sheetId':99,'sheetType':'GRID',
+            'gridProperties':{'rowCount':100,'columnCount':25}}}
+        self.shape['sheets'].append(other)
+        changed=deepcopy(self.shape)
+        changed['sheets'][-1]['properties']['gridProperties']['rowCount']=101
+        self.api.get.return_value.execute.side_effect=[self.shape,changed]
+        with self.assertRaisesRegex(ValueError,'TARGET_SNAPSHOT_CHANGED'):
+            read_structured_append_context(service=self.service,
+                drive_metadata=self.metadata,spreadsheet_id=self.target)
+
+    def test_live_batch_preview_checks_entire_book_limit(self):
+        from msp_bonds_vtb_reports.structured_append_batch import prepare_structured_append_from_live_snapshot
+        self.shape['sheets'].append({'properties':{'title':'Other','sheetId':99,
+            'sheetType':'GRID','gridProperties':{'rowCount':1000000,'columnCount':10}}})
+        with self.assertRaisesRegex(ValueError,'COMPLETE_WORKBOOK_CAPACITY_REQUIRED'):
+            prepare_structured_append_from_live_snapshot(service=self.service,
+                drive_metadata=self.metadata,spreadsheet_id=self.target,additions={})
+        self.api.batchUpdate.assert_not_called()
 
     def test_capacity_is_bound_to_fingerprint_and_limits(self):
         snap=self.read()

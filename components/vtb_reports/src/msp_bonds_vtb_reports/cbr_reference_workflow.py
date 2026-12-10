@@ -6,6 +6,9 @@ CBR page. No remote write or corporate-class decision is authorized.
 """
 from bisect import bisect_right
 from datetime import date
+from zipfile import BadZipFile
+from xml.etree.ElementTree import ParseError
+from openpyxl.utils.exceptions import InvalidFileException
 
 from . import cbr_reference_cache as cache
 from .cbr_reference_match import compare_publications, summarize_comparison
@@ -68,7 +71,8 @@ def review_cached_references(audit,publications,*,db,today,allow_download=False)
                     r=cache.get_or_fetch_publication(db,pub,today=today)
                 else:
                     r=cache.load_publication(db,pub,today=today)
-            except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError) as exc:
+            except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError,
+                    BadZipFile, ParseError, InvalidFileException) as exc:
                 errors.append({'publication_date':pub['publication_date'],
                                'error_type':type(exc).__name__})
                 r={'status':'CBR_PUBLICATION_UNAVAILABLE',

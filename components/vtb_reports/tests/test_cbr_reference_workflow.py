@@ -54,6 +54,17 @@ class ReferenceWorkflowTests(unittest.TestCase):
         self.assertEqual(r['publication_gaps'],{'CBR_PUBLICATION_UNAVAILABLE':2})
         self.assertEqual(len(r['publication_errors']),2)
 
+    def test_invalid_archive_is_gap_and_next_publication_processed(self):
+        with patch.object(cache.cbr,'_fetch',side_effect=[b'not a zip',archive()]) as fetch:
+            r=workflow.review_cached_references(self.audit,self.index,db=self.db,
+                today=TODAY,allow_download=True)
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual(r['publication_gaps'],{'CBR_PUBLICATION_UNAVAILABLE':1})
+        self.assertEqual(r['publications_available'],1)
+        self.assertEqual(r['publication_errors'][0]['error_type'],'BadZipFile')
+        self.assertEqual(cache.cache_status(self.db)['archives'],1)
+        self.assertFalse(r['import_ready'])
+
     def test_no_index_no_class_assumption(self):
         r=workflow.review_cached_references(self.audit,[],db=self.db,today=TODAY)
         self.assertEqual(r['group_dispositions'],{'NO_PUBLICATION_ON_OR_BEFORE_DATE':3})

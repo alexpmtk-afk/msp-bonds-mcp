@@ -11,7 +11,7 @@ from .native_account_runtime import MAX_SHEET_ROWS
 from .record_reconciliation import payload_hash
 from .row_draft import SCHEMA
 from .structured_target_snapshot import (
-    TARGETS, NUMERIC, canonical_rows, capacity_preview,
+    TARGETS, NUMERIC, canonical_rows, capacity_preview, read_structured_append_context,
 )
 
 MAX_BATCH_ROWS = 500
@@ -122,3 +122,17 @@ def verify_structured_append_readback(batch, snapshots):
                     'readback_matches':False,'retry_allowed':False}
     return {'status':'STRUCTURED_APPEND_READBACK_VERIFIED',
             'readback_matches':True,'retry_allowed':False}
+
+
+def prepare_structured_append_from_live_snapshot(*, service, drive_metadata,
+                                                  spreadsheet_id, additions):
+    """Internal preview: bind exact admitted additions to fresh workbook geometry.
+
+    This is not a callable MCP write tool. The input must come from an internal
+    evidence admission adapter. No spreadsheet mutations are performed here.
+    """
+    snapshots, total_cells = read_structured_append_context(
+        service=service, drive_metadata=drive_metadata,
+        spreadsheet_id=spreadsheet_id)
+    return build_structured_append_batch(snapshots, additions,
+                                         workbook_grid_cells=total_cells)
