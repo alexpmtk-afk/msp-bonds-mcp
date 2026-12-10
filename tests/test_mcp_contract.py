@@ -61,6 +61,7 @@ class ComponentLayoutTests(unittest.TestCase):
                 "cash_balance_plan.py",
                 "cash_balance_recovery.py",
                 "cash_balance_runtime.py",
+                "cbr_reference_archive.py",
                 "classifier.py",
                 "depot_pdf.py",
                 "depot_statement.py",
