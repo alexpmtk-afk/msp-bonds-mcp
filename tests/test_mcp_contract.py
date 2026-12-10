@@ -89,6 +89,7 @@ class ComponentLayoutTests(unittest.TestCase):
                 "security_scope_review.py",
                 "structured_archive_runtime.py",
                 "structured_preview.py",
+                "structured_append_batch.py",
                 "structured_target_snapshot.py",
                 "text_extraction.py",
                 "vtb_mail_intake.py",
