@@ -39,16 +39,18 @@ def compare_publications(audit,publications):
         scope=review_security_scope(audit)
         if scope.get('status')!='SECURITY_SCOPE_REVIEW_ONLY':
             return blocked('NATIVE_AUDIT_REQUIRED')
-        if not isinstance(publications,(list,tuple)) or len(publications)>MAX_PUBLICATIONS:
+        if not hasattr(publications,'__iter__') or isinstance(publications,(str,bytes,dict)):
             return blocked('PUBLICATION_LIMIT')
         wanted={x['isin'] for x in scope['worklist']}
         dates={}
         index=defaultdict(lambda:defaultdict(list))
         skipped=Counter()
-        for p in publications:
+        for number,p in enumerate(publications,1):
+            if number>MAX_PUBLICATIONS:
+                return blocked('PUBLICATION_LIMIT')
             day=_day(p['publication_date'])
             status=p.get('status')
-            if status in ('CBR_CACHE_MISS','CBR_PUBLICATION_VERSION_CONFLICT'):
+            if status in ('CBR_CACHE_MISS','CBR_PUBLICATION_VERSION_CONFLICT','CBR_PUBLICATION_UNAVAILABLE'):
                 if day in dates:
                     return blocked('DUPLICATE_PUBLICATION_DATE')
                 dates[day]=None;skipped[status]+=1
