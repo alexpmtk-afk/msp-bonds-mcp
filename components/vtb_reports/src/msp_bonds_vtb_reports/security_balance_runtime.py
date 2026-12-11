@@ -11,13 +11,15 @@ from .row_draft import draft_document, MAX_ROWS
 from .security_balance_audit import audit_security_balances, summarize_security_balance_audit
 from .structured_archive_runtime import FAMILY, MAX_REGISTRY_BYTES, _read_bounded, _registry, _verified_file
 from .security_scope_review import review_security_scope, summarize_security_scope
+from .security_balance_preflight import prepare_security_balance_preflight, summarize_security_balance_preflight
+from .structured_target_snapshot import capacity_preview
 
 
 def _blocked(reason):
     return {'status':'SECURITY_BALANCE_RUNTIME_BLOCKED','reason':reason,'write_authorized':False,'import_ready':False}
 
 
-def audit_registered_security_balances(root, registry_path, *, read_snapshot):
+def _read_registered_security_evidence(root, registry_path, *, read_snapshot):
     try:
         if root is None:return _blocked('ARCHIVE_NOT_CONFIGURED')
         root=Path(root).resolve(strict=True)
@@ -38,9 +40,55 @@ def audit_registered_security_balances(root, registry_path, *, read_snapshot):
         if result.get('status')!='SECURITY_BALANCE_EVIDENCE_ONLY':return summarize_security_balance_audit(result)
         scope=review_security_scope(result)
         if scope.get('status')!='SECURITY_SCOPE_REVIEW_ONLY':return _blocked('SECURITY_SCOPE_AUDIT_FAILED')
-        return summarize_security_balance_audit(result)|{'scope_review':summarize_security_scope(scope),'registry_digest':digest,'account_snapshot_digest':a['snapshot_digest'],'snapshot_version':a['snapshot_version']}
+        return result|{'scope_review':summarize_security_scope(scope),'registry_digest':digest,'account_snapshot_digest':a['snapshot_digest'],'snapshot_version':a['snapshot_version'],'private_account_binding':(a['snapshot_version'],a['snapshot_modified'],a['sheet_id'])}
     except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return _blocked('ARCHIVE_OR_SNAPSHOT_INVALID')
     except Exception:return _blocked('READ_SERVICE_UNAVAILABLE')
+
+
+
+def audit_registered_security_balances(root, registry_path, *, read_snapshot):
+    result = _read_registered_security_evidence(root, registry_path, read_snapshot=read_snapshot)
+    summary = summarize_security_balance_audit(result)
+    summary.pop('private_account_binding', None)
+    return summary
+
+
+def prepare_registered_security_balances(root, registry_path, *, read_snapshot,
+                                         read_target_context, references, import_day):
+    """Local preview across verified originals, account and destination grids.
+
+    References must be internally normalized verified evidence. No caller
+    exposed reference parameters, network downloads or writes are added.
+    The public result is aggregate only. Missing evidence is a review, not
+    a zero balance or an instruction to exclude an instrument.
+    """
+    try:
+        audit = _read_registered_security_evidence(root, registry_path,
+                                                   read_snapshot=read_snapshot)
+        if audit.get('status') != 'SECURITY_BALANCE_EVIDENCE_ONLY':
+            return _blocked(audit.get('reason', 'NATIVE_EVIDENCE_REQUIRED'))
+        snapshots, cells = read_target_context()
+        capacity_preview(snapshots)
+        version, modified, account_id = audit['private_account_binding']
+        if (any((s['snapshot_version'], s['snapshot_modified']) != (version, modified)
+                or s['sheet_id'] == account_id for s in snapshots.values())):
+            return _blocked('CROSS_TAB_SNAPSHOT_CHANGED')
+        result = prepare_security_balance_preflight(audit, references, snapshots,
+                    workbook_grid_cells=cells, import_day=import_day)
+        if sha256(_read_bounded(Path(registry_path), MAX_REGISTRY_BYTES)).hexdigest() != audit['registry_digest']:
+            return _blocked('REGISTRY_CHANGED_DURING_READ')
+        if result.get('status') != 'SECURITY_BALANCE_PREFLIGHT_ONLY':
+            return _blocked(result.get('reason', 'PREFLIGHT_FAILED'))
+        return summarize_security_balance_preflight(result) | {
+            'registry_digest': audit['registry_digest'],
+            'account_snapshot_digest': audit['account_snapshot_digest'],
+            'source_documents': audit['source_documents'],
+            'source_observations': audit['observations'],
+            'write_authorized': False, 'import_ready': False}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+        return _blocked('ARCHIVE_OR_SNAPSHOT_INVALID')
+    except Exception:
+        return _blocked('READ_SERVICE_UNAVAILABLE')
 
 
 def audit_home_security_balances():
