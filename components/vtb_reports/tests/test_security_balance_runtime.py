@@ -2,7 +2,9 @@ import json,tempfile,unittest
 from pathlib import Path
 from hashlib import sha256
 from unittest.mock import patch
-from msp_bonds_vtb_reports.security_balance_runtime import audit_registered_security_balances
+from msp_bonds_vtb_reports.security_balance_runtime import audit_registered_security_balances, prepare_registered_security_balances
+from test_structured_append_batch import snapshots
+from test_security_reference_comparison import reference
 from msp_bonds_vtb_reports.structured_archive_runtime import FAMILY
 from test_security_balance_audit import broker,accounts,HEADER
 
@@ -37,5 +39,49 @@ class SecurityRuntimeTests(unittest.TestCase):
         def read():raise RuntimeError('private source data')
         p=self.audit(read);self.assertEqual(p['reason'],'READ_SERVICE_UNAVAILABLE');self.assertNotIn('private source data',repr(p))
     def test_unknown_root(self):self.assertEqual(audit_registered_security_balances(None,self.reg,read_snapshot=self.snapshot)['reason'],'ARCHIVE_NOT_CONFIGURED')
+
+
+    def target_context(self):
+        grids = snapshots()
+        for i,s in enumerate(grids.values(), 10):
+            # Bind the actual sheet IDs and same version as the account read.
+            from test_structured_append_batch import bind
+            s['sheet_id'] = i
+            s['snapshot_version'] = '1'
+            s['snapshot_modified'] = '2026-01-01T00:00:00Z'
+        for tab,s in grids.items():
+            bind(tab,s)
+        return grids,10000
+    def prepare(self, refs=None, reader=None):
+        return prepare_registered_security_balances(self.root,self.reg,
+            read_snapshot=self.snapshot,read_target_context=reader or self.target_context,
+            references=[] if refs is None else refs,import_day='2026-12-11')
+    def test_registered_preflight_without_reference_holds_everything(self):
+        r=self.prepare()
+        self.assertEqual(r['status'],'SECURITY_BALANCE_PREFLIGHT_ONLY')
+        self.assertEqual(r['next_batch_rows'],0)
+        self.assertEqual(r['summary']['held_groups'],2)
+        self.assertNotIn('private_next_batch',r)
+        self.assertNotIn('US0378331005',repr(r))
+    def test_registered_preflight_verified_reference_candidates(self):
+        r=self.prepare([reference()|{'issuer_country':'RUS'}])
+        self.assertEqual(r['next_batch_rows'],2)
+        self.assertEqual(r['source_observations'],2)
+        self.assertFalse(r['write_authorized'])
+        self.assertFalse(r['import_ready'])
+    def test_registered_preflight_cross_version(self):
+        def read():
+            grids,cells=self.target_context()
+            for s in grids.values():s['snapshot_version']='2'
+            return grids,cells
+        self.assertEqual(self.prepare(reader=read)['reason'],'CROSS_TAB_SNAPSHOT_CHANGED')
+    def test_registered_preflight_registry_changes_after_target_read(self):
+        def read():
+            self.data['changed']=True
+            self.save()
+            return self.target_context()
+        self.assertEqual(self.prepare(reader=read)['reason'],'REGISTRY_CHANGED_DURING_READ')
+    def test_registered_preflight_bad_target_is_blocked(self):
+        self.assertEqual(self.prepare(reader=lambda:({},10000))['status'],'SECURITY_BALANCE_RUNTIME_BLOCKED')
 
 if __name__=='__main__':unittest.main()
