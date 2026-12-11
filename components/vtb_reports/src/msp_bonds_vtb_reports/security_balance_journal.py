@@ -217,3 +217,34 @@ def inspect_security_audit_batch(batch,targets,companions,*,workbook_grid_cells)
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
         pass
     return out|{'status':'OUTCOME_REVIEW_REQUIRED','readback_matches':False}
+
+
+def prepare_security_journal_marker(batch,targets,companions,*,workbook_grid_cells):
+    """Prepare a separate exact marker request only after full readback.
+
+    No financial rows are replayed. A locally approved executor must verify
+    the current binding again before using this request.
+    """
+    state=inspect_security_audit_batch(batch,targets,companions,
+                                      workbook_grid_cells=workbook_grid_cells)
+    if state['status']!='DATA_VERIFIED_JOURNAL_PENDING':
+        return state|{'requests':[]}
+    marker=batch['journal_marker']
+    s=companions[JOURNAL]
+    first,n=marker['start_row_index'],marker['row_count']
+    if (type(first) is not int or type(n) is not int or first<1 or n<1
+            or first+n>s['grid_rows']):
+        raise ValueError('JOURNAL_MARKER_RANGE_INVALID')
+    rows=_snapshot(JOURNAL,s)
+    if any(r[6]!=TABLE or r[15]!=PENDING for r in rows[first-1:first-1+n]):
+        raise ValueError('JOURNAL_MARKER_NOT_PROVEN')
+    final=deepcopy(rows)
+    for r in final[first-1:first-1+n]:
+        r[15]=VERIFIED
+    if _fingerprint(JOURNAL,s['sheet_id'],s['grid_rows'],final)!=marker['verified_fingerprint']:
+        raise ValueError('JOURNAL_MARKER_FINGERPRINT_MISMATCH')
+    return state|{'status':'JOURNAL_MARKER_PREPARED_ONLY','requests':[{'updateCells':{
+        'range':{'sheetId':s['sheet_id'],'startRowIndex':first,'endRowIndex':first+n,
+                 'startColumnIndex':15,'endColumnIndex':16},
+        'rows':[{'values':[{'userEnteredValue':{'stringValue':VERIFIED}}]} for _ in range(n)],
+        'fields':'userEnteredValue'}}]}
