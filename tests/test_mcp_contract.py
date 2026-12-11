@@ -89,6 +89,8 @@ class ComponentLayoutTests(unittest.TestCase):
                 "report_register_recovery.py",
                 "row_draft.py",
                 "security_balance_audit.py",
+                "security_balance_plan.py",
+                "security_balance_preflight.py",
                 "security_balance_runtime.py",
                 "security_reference_comparison.py",
                 "security_scope_review.py",
