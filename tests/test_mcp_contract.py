@@ -90,6 +90,7 @@ class ComponentLayoutTests(unittest.TestCase):
                 "row_draft.py",
                 "security_balance_audit.py",
                 "security_balance_plan.py",
+                "security_balance_journal.py",
                 "security_balance_preflight.py",
                 "security_balance_runtime.py",
                 "security_reference_comparison.py",
