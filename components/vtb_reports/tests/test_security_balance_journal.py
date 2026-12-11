@@ -5,7 +5,7 @@ from unittest.mock import patch
 from msp_bonds_vtb_reports.cash_balance_batch import JOURNAL, CONTROL, HEADERS, canonical
 from msp_bonds_vtb_reports.security_balance_audit import TABLE
 from msp_bonds_vtb_reports.security_balance_journal import (
-    build_security_audit_batch, inspect_security_audit_batch, _fingerprint, VERIFIED, PENDING)
+    build_security_audit_batch, inspect_security_audit_batch, prepare_security_journal_marker, _fingerprint, VERIFIED, PENDING)
 import test_security_balance_audit as fixture
 from test_security_balance_audit import broker, depot
 from test_security_reference_comparison import reference
@@ -109,3 +109,22 @@ class SecurityJournalTests(TestCase):
     def test_wrong_workbook_capacity_blocks_recovery(self):
         b=self.prepare();self.apply(b)
         self.assertEqual(self.inspect(b,b['workbook_cells_after']+1)['status'],'OUTCOME_REVIEW_REQUIRED')
+
+
+    def test_marker_only_after_exact_readback(self):
+        b=self.prepare()
+        def marker(cells):
+            return prepare_security_journal_marker(b,self.targets,self.companions,
+                                                  workbook_grid_cells=cells)
+        self.assertEqual(marker(10000)['requests'],[])
+        self.apply(b)
+        m=marker(b['workbook_cells_after'])
+        self.assertEqual(m['status'],'JOURNAL_MARKER_PREPARED_ONLY')
+        self.assertEqual(len(m['requests']),1)
+        request=m['requests'][0]['updateCells']
+        self.assertEqual(request['range'],{'sheetId':self.companions[JOURNAL]['sheet_id'],
+            'startRowIndex':1,'endRowIndex':3,'startColumnIndex':15,'endColumnIndex':16})
+        self.assertFalse(m['write_authorized'])
+        for r in self.companions[JOURNAL]['existing_rows']:r[15]=VERIFIED
+        self.bind_audit(JOURNAL)
+        self.assertEqual(marker(b['workbook_cells_after'])['requests'],[])
