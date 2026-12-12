@@ -137,3 +137,60 @@ class IssuesReferenceTests(unittest.TestCase):
             self.assertEqual(r['status'],'CATALOG_WALK_COMPLETE')
             self.assertEqual(r['rows_saved'],200)
             self.assertFalse(r['coherent_provider_snapshot_verified'])
+
+
+    def test_versioned_source_change_creates_new_generation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'cache'
+            first=m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
+            old=root/'issues-0001.sqlite3'
+            original=old.read_bytes()
+            calls=[]
+            def changed(n):
+                calls.append(n)
+                return page(n).replace(b'TEST1</td>',b'NEW1</td>')
+            second=m.run_versioned_catalog(root,changed,max_pages=1)
+            self.assertEqual(first['generation'],1)
+            self.assertEqual(second['generation'],2)
+            self.assertEqual(second['previous_generation'],1)
+            self.assertTrue(second['new_generation_created'])
+            self.assertEqual(calls,[1,1])
+            self.assertEqual(old.read_bytes(),original)
+            self.assertTrue((root/'issues-0002.sqlite3').exists())
+
+    def test_versioned_completed_cache_not_downloaded_again(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'cache'
+            first=m.run_versioned_catalog(root,lambda n:page(n,False))
+            def unexpected(n):self.fail('completed cache must be reused')
+            second=m.run_versioned_catalog(root,unexpected)
+            self.assertEqual(first['status'],'CATALOG_WALK_COMPLETE')
+            self.assertEqual(second['generation'],1)
+            self.assertEqual(second['pages_added'],0)
+
+    def test_versioned_rejects_unrelated_directory(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'unrelated.txt').write_text('keep')
+            with self.assertRaisesRegex(ValueError,'CACHE_DIRECTORY_CONTENT'):
+                m.run_versioned_catalog(root,lambda n:page(n))
+            self.assertEqual((root/'unrelated.txt').read_text(),'keep')
+
+    def test_versioned_retention_no_eviction(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch.object(m,'MAX_GENERATIONS',1):
+            root=Path(d)/'cache'
+            m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
+            r=m.run_versioned_catalog(root,lambda n:page(n).replace(b'TEST1</td>',b'NEW1</td>'))
+            self.assertEqual(r['reason'],'GENERATION_RETENTION_LIMIT')
+            self.assertEqual(r['generation'],1)
+            self.assertFalse(r['new_generation_created'])
+            self.assertTrue((root/'issues-0001.sqlite3').exists())
