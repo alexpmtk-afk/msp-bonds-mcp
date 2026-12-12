@@ -115,7 +115,7 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(r['group_dispositions'],{'PUBLICATION_IDENTITY_CONFLICT':2})
 
     def test_depot_registration_selects_exact_issue(self):
-        native=ROW.copy();native[2]='TEST REG'
+        native=ROW.copy();native[0]='124';native[2]='TEST REG'
         r=self.compare([publication(rows=[ROW,native[:]])],[depot()])
         self.assertEqual(r['identity_resolution_counts'],{'COMPATIBLE_IDENTITY':1})
         self.assertEqual(r['decisions'][0]['reported_identity_fields']['registration'],'TEST REG')
@@ -126,6 +126,7 @@ class MatchTests(unittest.TestCase):
         r=self.compare([publication()],[depot()])
         self.assertEqual(r['group_dispositions'],{'PUBLICATION_REGISTRATION_UNCONFIRMED':1})
         self.assertEqual(r['decisions'][0]['selected_evidence'],[])
+        self.assertEqual(r['isin_coverage'],{'REGISTRATION_NOT_CONFIRMED_AT_SELECTED_DATE':1})
 
     def test_nonblank_conflicting_cfi_same_issue(self):
         other=ROW.copy();other[3]='ESVXFR'
