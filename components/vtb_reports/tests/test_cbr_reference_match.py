@@ -5,7 +5,7 @@ import test_security_balance_audit as fixture
 from test_security_balance_audit import broker, depot, ISIN
 from test_cbr_reference_archive import archive, ROW, URL
 from msp_bonds_vtb_reports.cbr_reference_archive import parse_publication
-from msp_bonds_vtb_reports.cbr_reference_match import compare_publications, summarize_comparison
+from msp_bonds_vtb_reports.cbr_reference_match import compare_publications, summarize_comparison, resolve_publication_identity
 
 
 def publication(day='2026-01-31',rows=None):
@@ -99,6 +99,45 @@ class MatchTests(unittest.TestCase):
         r=self.compare([publication(rows=[ROW,other])])
         self.assertEqual(r['isin_coverage'],{'IDENTITY_CONFLICT_AT_SELECTED_DATE':1})
         self.assertEqual(r['isins_found_in_any_selected_publication'],1)
+
+
+    def test_blank_cfi_same_issue_not_conflict(self):
+        other=ROW.copy();other[3]=None
+        r=self.compare([publication(rows=[ROW,other])])
+        self.assertEqual(r['group_dispositions'],{'SAME_DATE_IDENTITY_REPORTED':2})
+        self.assertEqual(r['decisions'][0]['reported_identity_fields']['cfi'],ROW[3])
+        self.assertEqual(len(r['decisions'][0]['selected_evidence']),2)
+
+    def test_two_registrations_remain_ambiguous_without_native_number(self):
+        other=ROW.copy();other[0]='124';other[2]='OTHER REG'
+        r=self.compare([publication(rows=[ROW,other])])
+        self.assertEqual(r['identity_resolution_counts'],{'MULTIPLE_ISSUE_IDENTITIES':2})
+        self.assertEqual(r['group_dispositions'],{'PUBLICATION_IDENTITY_CONFLICT':2})
+
+    def test_depot_registration_selects_exact_issue(self):
+        native=ROW.copy();native[2]='TEST REG'
+        r=self.compare([publication(rows=[ROW,native[:]])],[depot()])
+        self.assertEqual(r['identity_resolution_counts'],{'COMPATIBLE_IDENTITY':1})
+        self.assertEqual(r['decisions'][0]['reported_identity_fields']['registration'],'TEST REG')
+        self.assertEqual(len(r['decisions'][0]['earlier_or_same_day_evidence']),2)
+        self.assertEqual(len(r['decisions'][0]['selected_evidence']),1)
+
+    def test_native_mismatch_not_accepted(self):
+        r=self.compare([publication()],[depot()])
+        self.assertEqual(r['group_dispositions'],{'PUBLICATION_REGISTRATION_UNCONFIRMED':1})
+        self.assertEqual(r['decisions'][0]['selected_evidence'],[])
+
+    def test_nonblank_conflicting_cfi_same_issue(self):
+        other=ROW.copy();other[3]='ESVXFR'
+        r=self.compare([publication(rows=[ROW,other])])
+        self.assertEqual(r['identity_resolution_counts'],{'CONTRADICTORY_FIELDS':2})
+        self.assertEqual(r['group_dispositions'],{'PUBLICATION_IDENTITY_CONFLICT':2})
+
+    def test_no_join_across_missing_registration_and_distinct_id(self):
+        other=ROW.copy();other[0]='124';other[2]=None
+        r=self.compare([publication(rows=[ROW,other])])
+        self.assertEqual(r['identity_resolution_counts'],{'MULTIPLE_ISSUE_IDENTITIES':2})
+        self.assertFalse(r['corporate_scope_verified'])
 
 
 if __name__=='__main__':
