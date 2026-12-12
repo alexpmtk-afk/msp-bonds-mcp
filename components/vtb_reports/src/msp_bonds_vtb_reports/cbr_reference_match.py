@@ -71,7 +71,9 @@ def compare_publications(audit,publications):
             dates[day]=digest
             seen=set()
             for row in records:
-                if (set(row)!=set(cbr.FIELDS)|{'source','source_url','publication_date','artifact_sha256','locator'}
+                metadata={'source','source_url','publication_date','artifact_sha256','locator'}
+                allowed=(set(cbr.FIELDS)|metadata, set(cbr.FIELDS_WITH_SHORT_NAME)|metadata)
+                if (set(row) not in allowed
                         or row['source']!='CBR' or row['publication_date']!=day
                         or row['artifact_sha256']!=digest
                         or cbr._archive_date(row['source_url'])!=day
@@ -81,7 +83,8 @@ def compare_publications(audit,publications):
                 seen.add(row['locator'])
                 isin=_isin(row['isin'])
                 if isin in wanted:
-                    if any(row[k] is not None and not isinstance(row[k],str) for k in IDENTITY):
+                    if any(row.get(k) is not None and not isinstance(row.get(k),str)
+                           for k in (*IDENTITY,'issuer_short_name')):
                         return blocked('REFERENCE_FIELD_TYPE')
                     index[isin][day].append(row.copy())
         days=sorted(dates)
