@@ -162,3 +162,50 @@ def summarize_registered_security_audit_batch(result):
           'remaining_candidate_rows','remaining_review_rows','already_recorded_reviews',
           'source_documents','source_observations','write_authorized','import_ready')
     return {k:result[k] for k in keep if k in result}
+
+
+def review_registered_reference_sources(root,registry_path,*,read_snapshot,
+                                        publications,listing_raw,listing_sha256):
+    """One local read-only review of verified native evidence and two sources.
+
+    Publications are produced by the internal verified CBR parser/cache.
+    The listing digest is the trusted acquisition digest, not a value derived
+    by an external MCP caller. No class validity or write readiness is inferred.
+    """
+    from .cbr_reference_match import compare_publications,summarize_comparison
+    from .moex_listing_reference import compare_listing,summarize_listing,LIMIT
+    try:
+        if (not isinstance(listing_raw,bytes) or not 0<len(listing_raw)<=LIMIT
+                or not isinstance(listing_sha256,str)
+                or sha256(listing_raw).hexdigest()!=listing_sha256):
+            return _blocked('LISTING_ARTIFACT_UNVERIFIED')
+        audit=_read_registered_security_evidence(root,registry_path,read_snapshot=read_snapshot)
+        if audit.get('status')!='SECURITY_BALANCE_EVIDENCE_ONLY':
+            return _blocked(audit.get('reason','NATIVE_EVIDENCE_REQUIRED'))
+        cbr=compare_publications(audit,publications)
+        if cbr.get('status')!='CBR_IDENTITY_COMPARISON_ONLY':
+            return _blocked(cbr.get('reason','CBR_COMPARISON_FAILED'))
+        listing=compare_listing(audit,cbr,listing_raw)
+        if (listing.get('status')!='MOEX_LISTING_COMPARISON_ONLY'
+                or listing.get('unique_isins')!=audit['unique_isins']
+                or listing.get('historical_class_review_groups')!=audit['candidate_groups']
+                or listing.get('combined_identity_candidates',-1)+listing.get('remaining_without_identity_candidate',-1)!=audit['unique_isins']):
+            return _blocked('COMBINED_REFERENCE_COVERAGE_MISMATCH')
+        if sha256(_read_bounded(Path(registry_path),MAX_REGISTRY_BYTES)).hexdigest()!=audit['registry_digest']:
+            return _blocked('REGISTRY_CHANGED_DURING_READ')
+        a=read_snapshot()
+        if (a.get('snapshot_complete') is not True
+                or a.get('snapshot_digest')!=audit['account_snapshot_digest']
+                or (a.get('snapshot_version'),a.get('snapshot_modified'),a.get('sheet_id'))!=audit['private_account_binding']):
+            return _blocked('ACCOUNT_SNAPSHOT_CHANGED_DURING_REVIEW')
+        if sha256(_read_bounded(Path(registry_path),MAX_REGISTRY_BYTES)).hexdigest()!=audit['registry_digest']:
+            return _blocked('REGISTRY_CHANGED_DURING_READ')
+        return {'status':'COMBINED_REFERENCE_REVIEW_ONLY',
+                'source_documents':audit['source_documents'],'source_observations':audit['observations'],
+                'candidate_groups':audit['candidate_groups'],'unique_isins':audit['unique_isins'],
+                'cbr':summarize_comparison(cbr),'listing':summarize_listing(listing),
+                'historical_class_verified':False,'write_authorized':False,'import_ready':False}
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        return _blocked('COMBINED_REFERENCE_REVIEW_FAILED')
+    except Exception:
+        return _blocked('READ_SERVICE_UNAVAILABLE')
