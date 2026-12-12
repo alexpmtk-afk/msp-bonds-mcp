@@ -122,4 +122,37 @@ class SecurityRuntimeTests(unittest.TestCase):
             return a,g,c,n
         self.assertEqual(self.audit_batch(reader=read)['reason'],'CROSS_TAB_SNAPSHOT_CHANGED')
 
+
+    def review_references(self,reader=None,digest=None,publications=None):
+        from msp_bonds_vtb_reports.security_balance_runtime import review_registered_reference_sources
+        from test_moex_listing_reference import html
+        from test_cbr_reference_match import publication
+        from test_cbr_reference_archive import ROW
+        row=ROW.copy();row[2]='TEST REG'
+        raw=html()
+        return review_registered_reference_sources(self.root,self.reg,read_snapshot=reader or self.snapshot,
+            publications=[publication(rows=[row])] if publications is None else publications,
+            listing_raw=raw,listing_sha256=sha256(raw).hexdigest() if digest is None else digest)
+    def test_integrated_reference_review(self):
+        r=self.review_references()
+        self.assertEqual(r['status'],'COMBINED_REFERENCE_REVIEW_ONLY')
+        self.assertEqual(r['listing']['combined_identity_candidates'],1)
+        self.assertEqual(r['candidate_groups'],2)
+        self.assertFalse(r['historical_class_verified'])
+        self.assertFalse(r['import_ready'])
+        self.assertNotIn('US0378331005',repr(r))
+    def test_combined_review_unverified_listing(self):
+        self.assertEqual(self.review_references(digest='b'*64)['reason'],'LISTING_ARTIFACT_UNVERIFIED')
+    def test_combined_review_account_version_changed(self):
+        calls=[]
+        def read():
+            calls.append(1)
+            return self.snapshot()|{'snapshot_version':str(len(calls))}
+        self.assertEqual(self.review_references(reader=read)['reason'],'ACCOUNT_SNAPSHOT_CHANGED_DURING_REVIEW')
+    def test_combined_review_registry_changes_during_reference_read(self):
+        def pubs():
+            self.data['changed']=True;self.save()
+            yield from ()
+        self.assertEqual(self.review_references(publications=pubs())['reason'],'REGISTRY_CHANGED_DURING_READ')
+
 if __name__=='__main__':unittest.main()
