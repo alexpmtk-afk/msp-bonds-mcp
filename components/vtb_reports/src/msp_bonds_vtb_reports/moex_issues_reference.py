@@ -48,7 +48,7 @@ def retry_after(value,now=None):
     except (ValueError,TypeError,OverflowError):return 0
 
 
-def retry_read(fetch,*,deadline,clock=time.monotonic,sleep=time.sleep):
+def retry_read(fetch,*,deadline,clock=time.monotonic,sleep=time.sleep,on_server_delay=None):
     """Retry transient transport/status errors only; never downgrade TLS.
 
     A server-requested delay longer than the run budget defers to the caller.
@@ -60,6 +60,8 @@ def retry_read(fetch,*,deadline,clock=time.monotonic,sleep=time.sleep):
         except ssl.SSLError:raise
         except (TimeoutError,ConnectionError,http.client.IncompleteRead,
                 http.client.RemoteDisconnected,RetryableResponse) as exc:
+            if isinstance(exc,RetryableResponse) and exc.delay>0 and on_server_delay is not None:
+                on_server_delay(exc.delay)
             if i==len(BACKOFF):return None,type(exc).__name__
             delay=max(BACKOFF[i],getattr(exc,'delay',0))
             if clock()+delay>=deadline:return None,'RETRY_DEFERRED'
@@ -98,7 +100,7 @@ class PublicTransport:
                 raw=bytearray();start=time.monotonic()
                 while True:
                     if time.monotonic()-start>180:raise TimeoutError('BODY_DEADLINE')
-                    chunk=r.read(65536)
+                    chunk=r.read1(65536)
                     if not chunk:break
                     raw.extend(chunk)
                     if len(raw)>MAX_PAGE:raise ValueError('PAGE_BYTES')
@@ -190,8 +192,13 @@ def _init(db):
     if not tables and version==0:
         with db:
             db.execute('CREATE TABLE issue_pages (page INTEGER PRIMARY KEY, digest TEXT NOT NULL, row_digest TEXT NOT NULL UNIQUE, raw BLOB NOT NULL)')
-            db.execute('PRAGMA user_version=1')
-    elif tables!={'issue_pages'} or version!=1:raise ValueError('CACHE_SCHEMA')
+            db.execute('CREATE TABLE issue_retry (id INTEGER PRIMARY KEY CHECK(id=1), not_before REAL NOT NULL)')
+            db.execute('PRAGMA user_version=2')
+    elif tables=={'issue_pages'} and version==1:
+        with db:
+            db.execute('CREATE TABLE issue_retry (id INTEGER PRIMARY KEY CHECK(id=1), not_before REAL NOT NULL)')
+            db.execute('PRAGMA user_version=2')
+    elif tables!={'issue_pages','issue_retry'} or version!=2:raise ValueError('CACHE_SCHEMA')
 
 
 def load_checkpoint(db):
@@ -208,7 +215,7 @@ def load_checkpoint(db):
     return next_page,rows,size,seen
 
 
-def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sleep=time.sleep):
+def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sleep=time.sleep,wall_clock=time.time):
     """Bounded on-demand run; persist each verified page before advancing.
 
     No partial page is committed. A completed page walk is not a guarantee of
@@ -219,17 +226,31 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
     next_page,rows,size,seen=load_checkpoint(db)
     deadline=clock()+run_seconds
     reason=None;added=0
+    def defer(delay):
+        # A Retry-After restriction survives process restart. Do not retry
+        # earlier just because the next MCP invocation has a fresh budget.
+        with db:
+            db.execute('INSERT INTO issue_retry VALUES(1,?) ON CONFLICT(id) DO UPDATE SET not_before=max(not_before,excluded.not_before)',(wall_clock()+delay,))
     while next_page is not None and added<max_pages:
-        raw,reason=retry_read(lambda:fetch(next_page),deadline=deadline,clock=clock,sleep=sleep)
+        saved=db.execute('SELECT not_before FROM issue_retry WHERE id=1').fetchone()
+        delay=max(0,saved[0]-wall_clock()) if saved else 0
+        if delay:
+            if clock()+delay>=deadline:
+                reason='RETRY_DEFERRED';break
+            sleep(delay)
+        raw,reason=retry_read(lambda:fetch(next_page),deadline=deadline,clock=clock,sleep=sleep,on_server_delay=defer)
         if raw is None:break
         parsed=parse_page(raw,next_page)
         if parsed['row_digest'] in seen:raise ValueError('REPEATED_PAGE_CONTENT')
         if size+len(raw)>MAX_CACHE:raise ValueError('CACHE_SIZE')
         with db:
             db.execute('INSERT INTO issue_pages VALUES(?,?,?,?)',(next_page,parsed['sha256'],parsed['row_digest'],raw))
+            db.execute('DELETE FROM issue_retry WHERE id=1')
         seen.add(parsed['row_digest']);rows+=len(parsed['rows']);size+=len(raw)
         next_page=parsed['next_page'];added+=1
+    saved=db.execute('SELECT not_before FROM issue_retry WHERE id=1').fetchone()
     return {'status':'CATALOG_WALK_COMPLETE' if next_page is None else 'CATALOG_RESUME_PENDING',
             'next_page':next_page,'pages_saved':len(seen),'rows_saved':rows,'pages_added':added,
             'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
+            'resume_not_before_utc':datetime.fromtimestamp(saved[0],timezone.utc).isoformat() if saved else None,
             'historical_validity_verified':False,'write_authorized':False,'import_ready':False}
