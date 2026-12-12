@@ -6,6 +6,7 @@ every distinct artifact and never silently choose one of conflicting versions.
 """
 from datetime import date
 from hashlib import sha256
+import re
 import sqlite3
 
 from . import cbr_reference_archive as cbr
@@ -92,6 +93,23 @@ def store_publication(db,publication,data,*,today):
     return {'status':'CBR_PUBLICATION_VERSION_CONFLICT' if versions!=1 else 'CBR_PUBLICATION_CACHED',
             'publication_date':day,'artifact_sha256':digest,'stored':stored,
             'versions':versions,'write_authorized':False}
+
+
+def store_verified_local_publication(db,publication,data,*,today,expected_sha256):
+    """Reuse previously acquired public archives with a trusted local digest.
+
+    Internal-only entry point: caller reads a bounded file from the dedicated
+    project cache and supplies the digest recorded at acquisition. A filename
+    or digest computed from the current unverified bytes is not provenance.
+    Original files are unchanged; the normal parser and revision checks apply.
+    """
+    if (not isinstance(expected_sha256,str)
+            or not re.fullmatch(r'[0-9a-f]{64}',expected_sha256)
+            or not isinstance(data,bytes)
+            or not 0<len(data)<=cbr.MAX_ARCHIVE_BYTES
+            or sha256(data).hexdigest()!=expected_sha256):
+        raise ValueError('CBR_LOCAL_ARTIFACT_UNVERIFIED')
+    return store_publication(db,publication,data,today=today)
 
 
 def load_publication(db,publication,*,today):
