@@ -71,5 +71,35 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.compare([p,deepcopy(p)])['reason'],'PUBLICATION_IDENTITY_CONFLICT')
 
 
+    def test_isin_coverage_same_date_and_source_scope(self):
+        r=self.compare([publication()])
+        self.assertEqual(r['unique_isins'],1)
+        self.assertEqual(r['isins_found_in_any_selected_publication'],1)
+        self.assertEqual(r['isin_coverage'],{'IDENTITY_REPORTED_AT_OR_BEFORE_ALL_DATES':1})
+        self.assertEqual(r['snapshot_date_min'],'2026-01-31')
+        self.assertEqual(sum(sum(v.values()) for v in r['isin_coverage_by_source_scope'].values()),1)
+        self.assertNotIn(ISIN,repr(summarize_comparison(r)))
+
+    def test_isin_coverage_later_evidence_not_admitted(self):
+        r=self.compare([publication('2026-02-01')])
+        self.assertEqual(r['isin_coverage'],{'IDENTITY_REPORTED_ONLY_OUTSIDE_SELECTED_EARLIER_DATES':1})
+        self.assertEqual(r['isins_found_in_any_selected_publication'],1)
+        self.assertFalse(r['corporate_scope_verified'])
+
+    def test_isin_coverage_missing_publication_vs_missing_isin(self):
+        other=ROW.copy();other[1]='US5949181045'
+        r=self.compare([publication(rows=[other])])
+        self.assertEqual(r['isin_coverage'],{'ISIN_NOT_REPORTED_IN_SELECTED_AVAILABLE_PUBLICATIONS':1})
+        self.assertEqual(r['isins_found_in_any_selected_publication'],0)
+        r=self.compare([{'status':'CBR_PUBLICATION_UNAVAILABLE','publication_date':'2026-01-31'}])
+        self.assertEqual(r['isin_coverage'],{'PUBLICATION_COVERAGE_INCOMPLETE':1})
+
+    def test_isin_coverage_conflict_not_accepted(self):
+        other=ROW.copy();other[7]='ANOTHER ISSUER'
+        r=self.compare([publication(rows=[ROW,other])])
+        self.assertEqual(r['isin_coverage'],{'IDENTITY_CONFLICT_AT_SELECTED_DATE':1})
+        self.assertEqual(r['isins_found_in_any_selected_publication'],1)
+
+
 if __name__=='__main__':
     unittest.main()
