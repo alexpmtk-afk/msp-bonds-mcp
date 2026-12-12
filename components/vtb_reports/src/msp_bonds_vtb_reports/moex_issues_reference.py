@@ -1,0 +1,235 @@
+"""Resumable public HTML reference catalog. No portfolio fields in requests.
+
+The form and table schema were observed in the HOME capture of 2026-12-12.
+Current reported categories do not establish historical class validity.
+The downloader has finite per-run budgets; an incomplete run is resumable.
+"""
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from html.parser import HTMLParser
+import http.client
+import re
+import sqlite3
+import ssl
+import time
+from urllib.parse import urlencode
+
+from .moex_reference_catalog import verified_context
+
+HOST='www.moex.com'
+PATH='/ru/spot/issues.aspx'
+URL='https://'+HOST+PATH
+HEADER=('№','Тип инструмента','Краткое наименование','Код в торговой системе','Номер гос. регистрации','ISIN')
+MAX_PAGE=2*1024*1024
+MAX_PAGES=2000
+MAX_CACHE=512*1024*1024
+PAGE_SIZE=50
+PAGE_LINK=re.compile(r'javascript:fChPage\((\d+)\)\s*;?\Z')
+RETRYABLE={408,429,500,502,503,504}
+BACKOFF=(2,5,15,30,60)
+
+
+class RetryableResponse(Exception):
+    def __init__(self,status,delay=0):
+        self.status=status
+        self.delay=delay
+        super().__init__('HTTP_'+str(status))
+
+
+def retry_after(value,now=None):
+    if not value:return 0
+    if value.isascii() and value.isdecimal():
+        return min(int(value[:12]),86400*365)
+    try:
+        d=parsedate_to_datetime(value)
+        if d.tzinfo is None:return 0
+        return max(0,(d-(now or datetime.now(timezone.utc))).total_seconds())
+    except (ValueError,TypeError,OverflowError):return 0
+
+
+def retry_read(fetch,*,deadline,clock=time.monotonic,sleep=time.sleep):
+    """Retry transient transport/status errors only; never downgrade TLS.
+
+    A server-requested delay longer than the run budget defers to the caller.
+    Invalid schema, HTTP 403, authentication and certificate errors fail closed.
+    """
+    for i in range(len(BACKOFF)+1):
+        if clock()>=deadline:return None,'RUN_BUDGET'
+        try:return fetch(),None
+        except ssl.SSLError:raise
+        except (TimeoutError,ConnectionError,http.client.IncompleteRead,
+                http.client.RemoteDisconnected,RetryableResponse) as exc:
+            if i==len(BACKOFF):return None,type(exc).__name__
+            delay=max(BACKOFF[i],getattr(exc,'delay',0))
+            if clock()+delay>=deadline:return None,'RETRY_DEFERRED'
+            sleep(delay)
+    raise AssertionError('UNREACHABLE')
+
+
+class PublicTransport:
+    """One reusable HTTPS connection, pinned project trust, fixed origin."""
+    def __init__(self,bundle,digest):
+        self.ctx=verified_context(bundle,digest)
+        self.conn=None
+    def close(self):
+        if self.conn is not None:self.conn.close();self.conn=None
+    def fetch(self,page):
+        if type(page) is not int or not 1<=page<=MAX_PAGES:
+            raise ValueError('PAGE_NUMBER')
+        payload=urlencode({'pge':page,'issrch':'1','exsstr':'','sstr':''})
+        try:
+            if self.conn is None:
+                self.conn=http.client.HTTPSConnection(HOST,timeout=15,context=self.ctx)
+                self.conn.connect()
+            self.conn.sock.settimeout(60)
+            self.conn.request('POST',PATH,body=payload,headers={
+                'Content-Type':'application/x-www-form-urlencoded',
+                'Accept':'text/html','Accept-Encoding':'identity',
+                'Referer':URL,'User-Agent':'MSP-Bonds-Reference/1.0'})
+            with self.conn.getresponse() as r:
+                if r.status in RETRYABLE:
+                    raise RetryableResponse(r.status,retry_after(r.getheader('Retry-After')))
+                if r.status!=200:raise ValueError('HTTP_'+str(r.status))
+                if r.getheader('Content-Encoding','identity').lower()!='identity':
+                    raise ValueError('CONTENT_ENCODING')
+                if 'text/html' not in r.getheader('Content-Type','').lower():
+                    raise ValueError('CONTENT_TYPE')
+                raw=bytearray();start=time.monotonic()
+                while True:
+                    if time.monotonic()-start>180:raise TimeoutError('BODY_DEADLINE')
+                    chunk=r.read(65536)
+                    if not chunk:break
+                    raw.extend(chunk)
+                    if len(raw)>MAX_PAGE:raise ValueError('PAGE_BYTES')
+                length=r.getheader('Content-Length')
+                if length is not None and (not length.isdecimal() or int(length)!=len(raw)):
+                    raise http.client.IncompleteRead(bytes(raw))
+                if r.will_close:self.close()
+                return bytes(raw)
+        except BaseException:
+            self.close()
+            raise
+
+
+class CatalogParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables=[];self.matches=[];self.links=set();self.forms=[]
+        self.form=None;self.pager=False
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='form':
+            self.form={} if a.get('name')=='issuesearchfm' and a.get('method','').lower()=='post' and a.get('action')==PATH else None
+        elif tag=='input' and self.form is not None:
+            n=a.get('name')
+            if n in ('pge','issrch','exsstr','sstr'):
+                if n in self.form:raise ValueError('FORM_DUPLICATE')
+                self.form[n]=a.get('value','')
+        elif tag=='a':
+            m=PAGE_LINK.fullmatch(a.get('href') or '')
+            if m:self.links.add(int(m[1]))
+        elif tag=='table':
+            if len(self.tables)>=16:raise ValueError('HTML_DEPTH')
+            self.tables.append({'row':None,'cell':None,'rows':[],'text':[]})
+        elif self.tables:
+            t=self.tables[-1]
+            if tag=='tr':t['row']=[];t['cell']=None
+            elif tag in ('td','th') and t['row'] is not None:t['cell']=[]
+    def handle_data(self,data):
+        if self.tables:
+            t=self.tables[-1];t['text'].append(data)
+            if t['cell'] is not None:t['cell'].append(data)
+    def handle_endtag(self,tag):
+        if tag=='form' and self.form is not None:
+            self.forms.append(self.form);self.form=None
+        if not self.tables:return
+        t=self.tables[-1]
+        if tag in ('td','th') and t['cell'] is not None:
+            t['row'].append(' '.join(''.join(t['cell']).split()));t['cell']=None
+        elif tag=='tr' and t['row'] is not None:
+            t['rows'].append(t['row']);t['row']=None;t['cell']=None
+            if len(t['rows'])>10000:raise ValueError('TABLE_LIMIT')
+        elif tag=='table':
+            if 'Страницы:' in ''.join(t['text']):self.pager=True
+            if t['rows'] and tuple(t['rows'][0])==HEADER:self.matches.append(t['rows'][1:])
+            self.tables.pop()
+
+
+def parse_page(raw,page):
+    if type(page) is not int or not 1<=page<=MAX_PAGES:raise ValueError('PAGE_NUMBER')
+    if not isinstance(raw,bytes) or not 0<len(raw)<=MAX_PAGE:raise ValueError('PAGE_BYTES')
+    p=CatalogParser();p.feed(raw.decode('utf-8-sig'));p.close()
+    if p.tables or len(p.matches)!=1 or len(p.forms)!=1 or not p.pager:
+        raise ValueError('CATALOG_SCHEMA')
+    if p.forms[0]!={'pge':str(page),'issrch':'1','exsstr':'','sstr':''}:
+        raise ValueError('FORM_PAGE_BINDING')
+    rows=[];issuer='';numbers=[]
+    for r in p.matches[0]:
+        if len(r)==2 and not r[0]:
+            issuer=r[1];continue
+        if len(r)!=6 or not re.fullmatch(r'\d+\.',r[0]) or not r[1] or not r[3]:
+            raise ValueError('CATALOG_ROW')
+        numbers.append(int(r[0][:-1]))
+        rows.append(dict(zip(('reported_type','shortname','secid','registration','isin'),r[1:]))|{'issuer':issuer,'row':numbers[-1]})
+    if not 1<=len(rows)<=PAGE_SIZE:raise ValueError('CATALOG_ROW_COUNT')
+    if numbers!=list(range(numbers[0],numbers[0]+len(rows))) or numbers[0] not in (1,(page-1)*PAGE_SIZE+1):
+        raise ValueError('ROW_SEQUENCE')
+    future={n for n in p.links if n>page}
+    if any(n>MAX_PAGES for n in p.links) or (future and len(rows)!=PAGE_SIZE):
+        raise ValueError('PAGINATION_LIMIT_OR_SHORT_PAGE')
+    return {'rows':rows,'next_page':page+1 if future else None,'page':page,
+            'sha256':sha256(raw).hexdigest(),
+            'row_digest':sha256(repr([tuple(r[k] for k in ('reported_type','shortname','secid','registration','isin')) for r in rows]).encode()).hexdigest()}
+
+
+def _init(db):
+    if not isinstance(db,sqlite3.Connection) or db.in_transaction:raise ValueError('DEDICATED_IDLE_CACHE')
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%'")}
+    version=db.execute('PRAGMA user_version').fetchone()[0]
+    if not tables and version==0:
+        with db:
+            db.execute('CREATE TABLE issue_pages (page INTEGER PRIMARY KEY, digest TEXT NOT NULL, row_digest TEXT NOT NULL UNIQUE, raw BLOB NOT NULL)')
+            db.execute('PRAGMA user_version=1')
+    elif tables!={'issue_pages'} or version!=1:raise ValueError('CACHE_SCHEMA')
+
+
+def load_checkpoint(db):
+    """Validate all stored bytes and page continuity before resuming."""
+    _init(db)
+    next_page=1;rows=0;size=0;seen=set()
+    for page,digest,row_digest,raw in db.execute('SELECT page,digest,row_digest,raw FROM issue_pages ORDER BY page'):
+        if page!=next_page:raise ValueError('CACHE_PAGE_SEQUENCE')
+        parsed=parse_page(raw,page)
+        if parsed['sha256']!=digest or parsed['row_digest']!=row_digest or row_digest in seen:
+            raise ValueError('CACHE_PAGE_INTEGRITY')
+        seen.add(row_digest);rows+=len(parsed['rows']);size+=len(raw);next_page=parsed['next_page']
+        if size>MAX_CACHE:raise ValueError('CACHE_SIZE')
+    return next_page,rows,size,seen
+
+
+def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sleep=time.sleep):
+    """Bounded on-demand run; persist each verified page before advancing.
+
+    No partial page is committed. A completed page walk is not a guarantee of
+    a coherent historical snapshot: the provider may change its live catalog.
+    """
+    if type(max_pages) is not int or not 1<=max_pages<=MAX_PAGES or not 1<=run_seconds<=3600:
+        raise ValueError('RUN_LIMIT')
+    next_page,rows,size,seen=load_checkpoint(db)
+    deadline=clock()+run_seconds
+    reason=None;added=0
+    while next_page is not None and added<max_pages:
+        raw,reason=retry_read(lambda:fetch(next_page),deadline=deadline,clock=clock,sleep=sleep)
+        if raw is None:break
+        parsed=parse_page(raw,next_page)
+        if parsed['row_digest'] in seen:raise ValueError('REPEATED_PAGE_CONTENT')
+        if size+len(raw)>MAX_CACHE:raise ValueError('CACHE_SIZE')
+        with db:
+            db.execute('INSERT INTO issue_pages VALUES(?,?,?,?)',(next_page,parsed['sha256'],parsed['row_digest'],raw))
+        seen.add(parsed['row_digest']);rows+=len(parsed['rows']);size+=len(raw)
+        next_page=parsed['next_page'];added+=1
+    return {'status':'CATALOG_WALK_COMPLETE' if next_page is None else 'CATALOG_RESUME_PENDING',
+            'next_page':next_page,'pages_saved':len(seen),'rows_saved':rows,'pages_added':added,
+            'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
+            'historical_validity_verified':False,'write_authorized':False,'import_ready':False}
