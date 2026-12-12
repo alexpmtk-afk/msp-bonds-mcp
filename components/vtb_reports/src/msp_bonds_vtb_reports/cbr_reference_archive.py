@@ -3,7 +3,8 @@
 Publication date is not a historical validity interval. This adapter captures
 reported identifiers and original evidence; it never infers corporate class
 from CFI or issuer name and never authorizes or performs a spreadsheet write.
-The archive layout is intentionally strict pending acceptance of actual files.
+The 10-column layout was observed on HOME in the 2026-10-31 publication.
+The original 9-column fixture layout remains supported for compatibility.
 """
 from collections import Counter
 from datetime import date
@@ -35,6 +36,10 @@ HEADERS = (
 )
 FIELDS = ('cbr_id','isin','registration','cfi','currency','inn','ogrn',
           'issuer','issuer_country')
+# Actual official publication adds a short issuer name before issuer country.
+HEADERS_WITH_SHORT_NAME = HEADERS[:-1] + (
+    'Краткое наименование эмитента из ЕГРЮЛ', HEADERS[-1],)
+FIELDS_WITH_SHORT_NAME = FIELDS[:-1] + ('issuer_short_name', FIELDS[-1])
 
 
 def _archive_date(url):
@@ -201,8 +206,13 @@ def parse_publication(data, *, url):
             if first is None:
                 raise ValueError('CBR_HEADER_MISSING')
             header=tuple(_header(c.value) for c in first)
-            numbered=header==('№',)+HEADERS
-            if header!=HEADERS and not numbered:
+            numbered=bool(header and header[0]=='№')
+            schema=header[1:] if numbered else header
+            if schema==HEADERS:
+                fields=FIELDS
+            elif schema==HEADERS_WITH_SHORT_NAME:
+                fields=FIELDS_WITH_SHORT_NAME
+            else:
                 raise ValueError('CBR_HEADER_MISMATCH')
             width=len(header)
             for n,cells in enumerate(iterator,2):
@@ -217,7 +227,7 @@ def parse_publication(data, *, url):
                     continue
                 if numbered:
                     values=values[1:]
-                r=dict(zip(FIELDS,values))
+                r=dict(zip(fields,values))
                 try:
                     _isin(r['isin'])
                 except ValueError:
