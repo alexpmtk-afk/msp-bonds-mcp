@@ -1,4 +1,5 @@
 from datetime import date
+from hashlib import sha256
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -78,6 +79,31 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(r['historical_validity_verified'])
         self.assertFalse(r['corporate_scope_verified'])
         self.assertNotIn('instrument_class',r['records'][0])
+
+    def test_verified_local_seed_reuses_without_network(self):
+        digest=sha256(self.raw).hexdigest()
+        with patch.object(cache.cbr,'_fetch') as fetch:
+            r=cache.store_verified_local_publication(self.db,PUB,self.raw,today=DAY,expected_sha256=digest)
+            self.assertTrue(r['stored'])
+            self.assertFalse(cache.store_verified_local_publication(self.db,PUB,self.raw,today=DAY,expected_sha256=digest)['stored'])
+            p=cache.get_or_fetch_publication(self.db,PUB,today=DAY)
+        fetch.assert_not_called()
+        self.assertEqual(p['artifact_sha256'],digest)
+
+    def test_local_seed_requires_verified_digest(self):
+        for digest in ('', 'a'*64, None):
+            with self.assertRaisesRegex(ValueError,'CBR_LOCAL_ARTIFACT_UNVERIFIED'):
+                cache.store_verified_local_publication(self.db,PUB,self.raw,today=DAY,expected_sha256=digest)
+        self.assertEqual(cache.cache_status(self.db)['archives'],0)
+
+    def test_verified_seed_keeps_conflicting_revisions(self):
+        a=self.raw
+        row=ROW.copy();row[7]='CHANGED ISSUER'
+        b=archive([row])
+        for raw in (a,b):
+            r=cache.store_verified_local_publication(self.db,PUB,raw,today=DAY,expected_sha256=sha256(raw).hexdigest())
+        self.assertEqual(r['status'],'CBR_PUBLICATION_VERSION_CONFLICT')
+        self.assertEqual(cache.cache_status(self.db)['archives'],2)
 
 
 if __name__=='__main__':
