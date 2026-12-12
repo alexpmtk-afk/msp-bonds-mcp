@@ -9,6 +9,7 @@ from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from html.parser import HTMLParser
 import http.client
+from pathlib import Path
 import re
 import sqlite3
 import ssl
@@ -274,3 +275,74 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
             'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
             'resume_not_before_utc':datetime.fromtimestamp(saved[0],timezone.utc).isoformat() if saved else None,
             'historical_validity_verified':False,'write_authorized':False,'import_ready':False}
+
+
+MAX_GENERATIONS=8
+GENERATION_NAME=re.compile(r'issues-(\d{4})\.sqlite3\Z')
+
+
+def run_versioned_catalog(directory,fetch,*,run_seconds=600,max_pages=25,
+                          clock=time.monotonic,sleep=time.sleep,wall_clock=time.time):
+    """Own one dedicated local cache directory; serialize generation selection.
+
+    Never delete or overwrite a previous generation. When the source changes,
+    immediately start one new generation within the remaining invocation
+    budget. A crash after creating its file is recoverable on the next call.
+    An exhausted retention limit is an explicit status, not silent eviction.
+    """
+    if type(max_pages) is not int or not 1<=max_pages<=MAX_PAGES or not 1<=run_seconds<=3600:
+        raise ValueError('RUN_LIMIT')
+    root=Path(directory)
+    if not root.is_absolute() or root.is_symlink() or root.resolve()!=root:
+        raise ValueError('DEDICATED_CACHE_PATH')
+    root.mkdir(exist_ok=True)
+    guard=root/'generation-lock.sqlite3'
+    if guard.is_symlink() or (guard.exists() and not guard.is_file()):
+        raise ValueError('CACHE_LOCK_PATH')
+    if guard.exists() and guard.stat().st_nlink!=1:
+        raise ValueError('CACHE_LOCK_PATH')
+    lock=sqlite3.connect(guard,timeout=0)
+    try:
+        try:lock.execute('BEGIN IMMEDIATE')
+        except sqlite3.OperationalError as exc:
+            if getattr(exc,'sqlite_errorcode',None)==sqlite3.SQLITE_BUSY:
+                return {'status':'CATALOG_RESUME_PENDING','reason':'CACHE_IN_USE',
+                        'write_authorized':False,'import_ready':False}
+            raise
+        if lock.execute("SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone()[0]:
+            raise ValueError('CACHE_LOCK_SCHEMA')
+        generations=[]
+        for p in root.iterdir():
+            if p==guard:continue
+            m=GENERATION_NAME.fullmatch(p.name)
+            if not m or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1:
+                raise ValueError('CACHE_DIRECTORY_CONTENT')
+            generations.append(int(m[1]))
+        generations.sort()
+        if generations!=list(range(1,len(generations)+1)) or len(generations)>MAX_GENERATIONS:
+            raise ValueError('GENERATION_SEQUENCE')
+        deadline=clock()+run_seconds
+        def run(number,budget):
+            path=root/f'issues-{number:04d}.sqlite3'
+            db=sqlite3.connect(path)
+            try:
+                return run_catalog(db,fetch,run_seconds=budget,max_pages=max_pages,
+                                   clock=clock,sleep=sleep,wall_clock=wall_clock)
+            finally:db.close()
+        generation=generations[-1] if generations else 1
+        result=run(generation,run_seconds)
+        previous=None
+        if result['status']=='CATALOG_REFRESH_REQUIRED':
+            remaining=deadline-clock()
+            if generation>=MAX_GENERATIONS:
+                return result|{'reason':'GENERATION_RETENTION_LIMIT',
+                               'generation':generation,'new_generation_created':False}
+            if remaining>=1:
+                previous=generation
+                generation+=1
+                result=run(generation,min(run_seconds,remaining))
+        return result|{'generation':generation,'previous_generation':previous,
+                       'new_generation_created':previous is not None}
+    finally:
+        if lock.in_transaction:lock.rollback()
+        lock.close()
