@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 import ssl
-from time import monotonic
+import sqlite3
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, Request
 
 URL='https://iss.moex.com/iss/securities.json'
@@ -147,3 +147,69 @@ def acquire_catalog(bundle,expected_sha256,*,fetch=None):
 
 def summarize_catalog(result):
     return {k:v for k,v in result.items() if k not in ('pages','records')}
+
+
+def save_catalog(db,result):
+    """Store original pages in a dedicated local SQLite cache, atomically.
+
+    Revalidate each page, continuity and terminal empty page before storing.
+    Separate observed versions are kept; this is not historical class evidence.
+    """
+    if not isinstance(db,sqlite3.Connection) or db.in_transaction:
+        raise ValueError('MOEX_DEDICATED_IDLE_CACHE')
+    if result.get('status')!='MOEX_CATALOG_REPORTED_ONLY' or any(
+            result.get(k) is not False for k in ('historical_validity_verified',
+                    'corporate_scope_verified','write_authorized','import_ready')):
+        raise ValueError('MOEX_CATALOG_NOT_VERIFIED')
+    pages=result.get('pages')
+    if not isinstance(pages,list) or not 1<=len(pages)<=MAX_PAGES:
+        raise ValueError('MOEX_PAGE_COUNT')
+    start=0; total=0; seen=set(); records=[]; manifest=[]
+    for i,p in enumerate(pages):
+        raw=p['raw']; digest=sha256(raw).hexdigest()
+        if p['start']!=start or p['sha256']!=digest or digest in seen:
+            raise ValueError('MOEX_CACHE_PAGE_BINDING')
+        seen.add(digest); total+=len(raw)
+        rows=parse_page(raw,start)
+        if (not rows)!=(i==len(pages)-1):
+            raise ValueError('MOEX_CACHE_TERMINATION')
+        manifest.append((start,digest))
+        records.extend(rows);start+=len(rows)
+        if total>MAX_TOTAL_BYTES or start>MAX_ROWS:
+            raise ValueError('MOEX_CACHE_LIMIT')
+    if (len(records)!=result.get('record_count') or records!=result.get('records')
+            or len(pages)!=result.get('page_count') or total!=result.get('artifact_bytes')):
+        raise ValueError('MOEX_CACHE_RESULT_BINDING')
+    key=sha256(json.dumps(manifest,separators=(',',':')).encode()).hexdigest()
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        version=db.execute('PRAGMA user_version').fetchone()[0]
+        tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%'")}
+        expected={'moex_catalogs','moex_catalog_pages'}
+        if version==0 and not tables:
+            db.execute('CREATE TABLE moex_catalogs (digest TEXT PRIMARY KEY, observed_utc TEXT NOT NULL, row_count INTEGER NOT NULL)')
+            db.execute('CREATE TABLE moex_catalog_pages (digest TEXT NOT NULL, start INTEGER NOT NULL, sha256 TEXT NOT NULL, raw BLOB NOT NULL, PRIMARY KEY(digest,start))')
+            db.execute('PRAGMA user_version=1')
+        elif version!=1 or tables!=expected:
+            raise ValueError('MOEX_CACHE_SCHEMA')
+        existing=db.execute('SELECT row_count FROM moex_catalogs WHERE digest=?',(key,)).fetchone()
+        if existing:
+            saved=db.execute('SELECT start,sha256,raw FROM moex_catalog_pages WHERE digest=? ORDER BY start',(key,)).fetchall()
+            if existing[0]!=len(records) or saved!=[(p['start'],p['sha256'],p['raw']) for p in pages]:
+                raise ValueError('MOEX_CACHE_INTEGRITY')
+            stored=False
+        else:
+            count,size=db.execute('SELECT COUNT(DISTINCT digest),COALESCE(SUM(length(raw)),0) FROM moex_catalog_pages').fetchone()
+            if count>=8 or size+total>512*1024*1024:
+                raise ValueError('MOEX_CACHE_CAPACITY')
+            db.execute('INSERT INTO moex_catalogs VALUES(?,?,?)',(key,result['finished_utc'],len(records)))
+            db.executemany('INSERT INTO moex_catalog_pages VALUES(?,?,?,?)',
+                [(key,p['start'],p['sha256'],p['raw']) for p in pages])
+            stored=True
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return {'status':'MOEX_CATALOG_CACHED','snapshot_sha256':key,
+            'stored':stored,'record_count':len(records),'page_count':len(pages),
+            'historical_validity_verified':False,'write_authorized':False}
