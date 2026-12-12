@@ -18,7 +18,7 @@ class IssuesReferenceTests(unittest.TestCase):
     def test_form_binding(self):
         with self.assertRaisesRegex(ValueError,'FORM_PAGE_BINDING'):m.parse_page(page(1),2)
 
-    def test_resume_without_repeating_saved_page(self):
+    def test_resume_revalidates_anchor_without_duplicate_storage(self):
         calls=[]
         def fetch(n):
             calls.append(n)
@@ -27,7 +27,8 @@ class IssuesReferenceTests(unittest.TestCase):
             a=m.run_catalog(db,fetch,max_pages=1)
             b=m.run_catalog(db,fetch,max_pages=1)
             self.assertEqual((a['next_page'],b['next_page']),(2,None))
-            self.assertEqual(calls,[1,2])
+            self.assertEqual(calls,[1,1,2])
+            self.assertEqual(b['checkpoint_pages_revalidated'],1)
             self.assertEqual(b['rows_saved'],100)
             self.assertFalse(b['historical_validity_verified'])
 
@@ -102,3 +103,37 @@ class IssuesReferenceTests(unittest.TestCase):
             self.assertEqual(c['status'],'CATALOG_WALK_COMPLETE')
             self.assertIsNone(c['resume_not_before_utc'])
             db.close()
+
+
+    def test_changed_anchor_preserves_old_generation(self):
+        with sqlite3.connect(':memory:') as db:
+            m.run_catalog(db,lambda n:page(n),max_pages=1)
+            original=db.execute('SELECT raw FROM issue_pages').fetchone()[0]
+            calls=[]
+            def changed(n):
+                calls.append(n)
+                return page(n).replace(b'TEST1</td>',b'NEW1</td>')
+            r=m.run_catalog(db,changed,max_pages=1)
+            self.assertEqual(r['status'],'CATALOG_REFRESH_REQUIRED')
+            self.assertEqual(r['reason'],'SOURCE_CHECKPOINT_CHANGED')
+            self.assertEqual(calls,[1])
+            self.assertEqual(r['next_page'],2)
+            self.assertEqual(r['pages_added'],0)
+            self.assertEqual(db.execute('SELECT raw FROM issue_pages').fetchone()[0],original)
+            self.assertFalse(r['coherent_provider_snapshot_verified'])
+
+    def test_resume_revalidates_first_and_last_only(self):
+        with sqlite3.connect(':memory:') as db:
+            m.run_catalog(db,lambda n:page(n),max_pages=3)
+            calls=[]
+            def fetch(n):
+                calls.append(n)
+                return page(n,False)
+            # Keep both anchor pages identical to their original versions.
+            def same_anchors(n):
+                return fetch(n) if n==4 else (calls.append(n) or page(n))
+            r=m.run_catalog(db,same_anchors,max_pages=1)
+            self.assertEqual(calls,[1,3,4])
+            self.assertEqual(r['status'],'CATALOG_WALK_COMPLETE')
+            self.assertEqual(r['rows_saved'],200)
+            self.assertFalse(r['coherent_provider_snapshot_verified'])
