@@ -3,6 +3,8 @@ from io import BytesIO
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
+from urllib.error import URLError
+import ssl
 
 from openpyxl import Workbook
 from msp_bonds_vtb_reports import cbr_reference_archive as cbr
@@ -125,6 +127,57 @@ class CbrArchiveTests(unittest.TestCase):
     def test_unknown_extra_column_not_silently_accepted(self):
         with self.assertRaisesRegex(ValueError,'CBR_HEADER_MISMATCH'):
             cbr.parse_publication(archive([ROW+['EXTRA']],list(cbr.HEADERS)+['Unknown']),url=URL)
+
+
+    def test_historical_registration_header(self):
+        h=list(cbr.HEADERS_WITH_SHORT_NAME)
+        h[2]='Номер государственной регистрации выпуска ценных бумаг'
+        row=ROW[:-1]+['SHORT',ROW[-1]]
+        p=cbr.parse_publication(archive([row],h),url=URL)
+        self.assertEqual(p['records'][0]['registration'],ROW[2])
+        self.assertEqual(p['records'][0]['issuer_country'],'RUS')
+
+    def test_actual_six_formatted_blank_columns(self):
+        book=Workbook()
+        sheet=book.active
+        h=list(cbr.HEADERS_WITH_SHORT_NAME)
+        h[2]='Номер государственной регистрации выпуска ценных бумаг'
+        sheet.append(h)
+        sheet.append(ROW[:-1]+['SHORT',ROW[-1]])
+        # Force serialized blank cells and a 16-column physical dimension.
+        for n in range(11,17):
+            for r in (1,2):
+                sheet.cell(r,n).number_format='@'
+        buf=BytesIO(); book.save(buf); book.close()
+        output=BytesIO()
+        with ZipFile(output,'w') as z:
+            z.writestr('reference.xlsx',buf.getvalue())
+        p=cbr.parse_publication(output.getvalue(),url=URL)
+        self.assertEqual(p['counts']['reported_rows'],1)
+        self.assertEqual(p['records'][0]['issuer_short_name'],'SHORT')
+
+    def test_blank_header_does_not_hide_extra_data(self):
+        with self.assertRaisesRegex(ValueError,'CBR_UNEXPECTED_EXTRA_DATA'):
+            cbr.parse_publication(archive([ROW+['EXTRA']]),url=URL)
+
+    def test_retry_timeout_and_no_weak_tls(self):
+        with patch.object(cbr,'_fetch_once',side_effect=[TimeoutError(),b'ok']) as fetch, patch.object(cbr,'sleep'):
+            self.assertEqual(cbr._fetch(URL,cbr.MAX_ARCHIVE_BYTES),b'ok')
+            self.assertEqual(fetch.call_count,2)
+        with patch.object(cbr,'_fetch_once',side_effect=URLError(ssl.SSLCertVerificationError('bad cert'))) as fetch, patch.object(cbr,'sleep'):
+            with self.assertRaises(URLError):
+                cbr._fetch(URL,cbr.MAX_ARCHIVE_BYTES)
+            fetch.assert_called_once()
+
+    def test_retry_exhausted_and_invalid_content_not_retried(self):
+        with patch.object(cbr,'_fetch_once',side_effect=URLError(TimeoutError())) as fetch, patch.object(cbr,'sleep'):
+            with self.assertRaises(URLError):
+                cbr._fetch(URL,cbr.MAX_ARCHIVE_BYTES)
+            self.assertEqual(fetch.call_count,2)
+        with patch.object(cbr,'_fetch_once',side_effect=ValueError('CBR_RESPONSE_SIZE')) as fetch, patch.object(cbr,'sleep'):
+            with self.assertRaises(ValueError):
+                cbr._fetch(URL,cbr.MAX_ARCHIVE_BYTES)
+            fetch.assert_called_once()
 
 
 if __name__=='__main__':
