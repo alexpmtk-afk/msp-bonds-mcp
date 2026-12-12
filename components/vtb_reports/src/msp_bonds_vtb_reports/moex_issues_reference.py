@@ -225,20 +225,36 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
         raise ValueError('RUN_LIMIT')
     next_page,rows,size,seen=load_checkpoint(db)
     deadline=clock()+run_seconds
-    reason=None;added=0
+    reason=None;added=0;source_changed=False;anchors_checked=0
     def defer(delay):
         # A Retry-After restriction survives process restart. Do not retry
         # earlier just because the next MCP invocation has a fresh budget.
         with db:
             db.execute('INSERT INTO issue_retry VALUES(1,?) ON CONFLICT(id) DO UPDATE SET not_before=max(not_before,excluded.not_before)',(wall_clock()+delay,))
-    while next_page is not None and added<max_pages:
+    def fetch_with_checkpoint(page):
         saved=db.execute('SELECT not_before FROM issue_retry WHERE id=1').fetchone()
         delay=max(0,saved[0]-wall_clock()) if saved else 0
         if delay:
             if clock()+delay>=deadline:
-                reason='RETRY_DEFERRED';break
+                return None,'RETRY_DEFERRED'
             sleep(delay)
-        raw,reason=retry_read(lambda:fetch(next_page),deadline=deadline,clock=clock,sleep=sleep,on_server_delay=defer)
+        return retry_read(lambda:fetch(page),deadline=deadline,clock=clock,sleep=sleep,on_server_delay=defer)
+    # Live offset-based pagination is mutable. Re-read only the first and
+    # last saved pages when resuming an incomplete walk. Do not mix a known
+    # changed generation with the previously stored bytes.
+    if next_page is not None and next_page>1:
+        for anchor in sorted({1,next_page-1}):
+            old=db.execute('SELECT raw FROM issue_pages WHERE page=?',(anchor,)).fetchone()[0]
+            raw,reason=fetch_with_checkpoint(anchor)
+            if raw is None:break
+            previous=parse_page(old,anchor)
+            current=parse_page(raw,anchor)
+            anchors_checked+=1
+            if (previous['rows']!=current['rows']
+                    or previous['next_page']!=current['next_page']):
+                source_changed=True;reason='SOURCE_CHECKPOINT_CHANGED';break
+    while next_page is not None and added<max_pages and reason is None:
+        raw,reason=fetch_with_checkpoint(next_page)
         if raw is None:break
         parsed=parse_page(raw,next_page)
         if parsed['row_digest'] in seen:raise ValueError('REPEATED_PAGE_CONTENT')
@@ -249,8 +265,12 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
         seen.add(parsed['row_digest']);rows+=len(parsed['rows']);size+=len(raw)
         next_page=parsed['next_page'];added+=1
     saved=db.execute('SELECT not_before FROM issue_retry WHERE id=1').fetchone()
-    return {'status':'CATALOG_WALK_COMPLETE' if next_page is None else 'CATALOG_RESUME_PENDING',
+    return {'status':('CATALOG_REFRESH_REQUIRED' if source_changed else
+                       'CATALOG_WALK_COMPLETE' if next_page is None else 'CATALOG_RESUME_PENDING'),
             'next_page':next_page,'pages_saved':len(seen),'rows_saved':rows,'pages_added':added,
+            'checkpoint_pages_revalidated':anchors_checked,
+            'source_checkpoint_changed':source_changed,
+            'coherent_provider_snapshot_verified':False,
             'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
             'resume_not_before_utc':datetime.fromtimestamp(saved[0],timezone.utc).isoformat() if saved else None,
             'historical_validity_verified':False,'write_authorized':False,'import_ready':False}
