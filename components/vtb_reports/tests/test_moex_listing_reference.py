@@ -55,3 +55,44 @@ class ListingTests(unittest.TestCase):
         c['decisions']=[]
         with self.assertRaisesRegex(ValueError,'CBR_GROUP_COVERAGE'):
             listing.compare_listing(a,c,html())
+
+
+    def test_registration_from_non_nearest_publication_preserved(self):
+        a=SecurityBalanceAuditTests().run_audit([broker()])
+        other=ROW.copy();other[1]='US5949181045'
+        # Native report is in January 2026. Older archive contains the
+        # instrument but the nearest archive does not.
+        row=ROW.copy();row[2]='TEST REG'
+        c=compare_publications(a,[publication('2026-01-01',rows=[row]),
+                                  publication('2026-01-31',rows=[other])])
+        r=listing.compare_listing(a,c,html())
+        self.assertEqual(r['dispositions'],{'REGISTRATION_MATCH_CANDIDATE':1})
+        self.assertEqual(r['cbr_compatible_at_some_source_date'],0)
+        self.assertEqual(r['listing_additional_candidates'],1)
+        self.assertEqual(r['historical_class_review_groups'],2)
+        self.assertFalse(r['historical_validity_verified'])
+
+    def test_combined_coverage_does_not_double_count(self):
+        a=SecurityBalanceAuditTests().run_audit([depot()])
+        row=ROW.copy();row[2]='TEST REG'
+        c=compare_publications(a,[publication(rows=[row])])
+        r=listing.compare_listing(a,c,html())
+        self.assertEqual(r['combined_identity_candidates'],1)
+        self.assertEqual(r['listing_additional_candidates'],0)
+        self.assertEqual(r['remaining_without_identity_candidate'],0)
+
+    def test_private_worklist_not_returned_in_summary(self):
+        a=SecurityBalanceAuditTests().run_audit([broker()])
+        c=compare_publications(a,[])
+        r=listing.compare_listing(a,c,html())
+        self.assertEqual(r['remaining_without_identity_candidate'],1)
+        self.assertEqual(r['private_identity_worklist'][0]['isin'],ISIN)
+        self.assertNotIn(ISIN,repr(listing.summarize_listing(r)))
+        self.assertNotIn('private_identity_worklist',listing.summarize_listing(r))
+
+    def test_missing_full_registration_evidence_blocks(self):
+        a=SecurityBalanceAuditTests().run_audit([broker()])
+        c=compare_publications(a,[])
+        del c['private_registration_evidence']
+        with self.assertRaisesRegex(ValueError,'CBR_REGISTRATION_EVIDENCE_REQUIRED'):
+            listing.compare_listing(a,c,html())
