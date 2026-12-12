@@ -98,5 +98,34 @@ class CbrArchiveTests(unittest.TestCase):
             fetch.assert_not_called()
 
 
+    def test_observed_20261031_ten_column_layout(self):
+        header=['Идентификатор ценной бумаги в Банке России','ISIN',
+                'Регистрационный номер выпуска ценных бумаг','CFI',
+                'Валюта номинала ценной бумаги','ИНН эмитента','ОГРН эмитента',
+                'Полное наименование эмитента из ЕГРЮЛ',
+                'Краткое наименование эмитента из ЕГРЮЛ','Страна эмитента']
+        rows=[[108571787,'RU000A10AT01','4B02-02-00213-L','DBFGFB','RUB',
+               '9729293827','1207700042615','TEST ISSUER','TEST SHORT','RUS'],
+              [108571790,'RU0006262334','1-01-00092-A','ESVXFR','RUB',
+               '2631015563','1022603620885','TEST ISSUER 2','TEST SHORT 2','RUS']]
+        url='https://www.cbr.ru/vfs/registers/rcb/list_reestrcb_20261031.zip'
+        for numbered in (False,True):
+            with self.subTest(numbered=numbered):
+                raw=archive([[i]+row for i,row in enumerate(rows,1)] if numbered else rows,
+                            ['№']+header if numbered else header,
+                            member='list_reestrcb_20261031.xlsx')
+                p=cbr.parse_publication(raw,url=url)
+                self.assertEqual(p['counts']['reported_rows'],2)
+                self.assertEqual(p['records'][0]['issuer_short_name'],'TEST SHORT')
+                self.assertEqual(p['records'][0]['issuer_country'],'RUS')
+                self.assertEqual(p['records'][0]['cbr_id'],'108571787')
+                self.assertEqual(p['records'][1]['cfi'],'ESVXFR')
+                self.assertFalse(p['corporate_scope_verified'])
+
+    def test_unknown_extra_column_not_silently_accepted(self):
+        with self.assertRaisesRegex(ValueError,'CBR_HEADER_MISMATCH'):
+            cbr.parse_publication(archive([ROW+['EXTRA']],list(cbr.HEADERS)+['Unknown']),url=URL)
+
+
 if __name__=='__main__':
     unittest.main()
