@@ -5,11 +5,16 @@ from unittest.mock import patch
 
 import test_security_balance_audit as fixture
 from test_security_balance_audit import broker, depot, ISIN
-from test_cbr_reference_archive import archive, URL
+from test_cbr_reference_archive import archive as make_archive, ROW, URL
 from msp_bonds_vtb_reports import cbr_reference_cache as cache
 from msp_bonds_vtb_reports import cbr_reference_workflow as workflow
 
 TODAY=date(2026,12,10)
+
+
+def archive():
+    row=ROW.copy();row[2]='TEST REG'
+    return make_archive([row])
 
 
 def pub(day):
