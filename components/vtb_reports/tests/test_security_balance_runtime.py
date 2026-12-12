@@ -2,7 +2,10 @@ import json,tempfile,unittest
 from pathlib import Path
 from hashlib import sha256
 from unittest.mock import patch
-from msp_bonds_vtb_reports.security_balance_runtime import audit_registered_security_balances
+from msp_bonds_vtb_reports.security_balance_runtime import (audit_registered_security_balances, prepare_registered_security_balances,
+    prepare_registered_security_audit_batch, summarize_registered_security_audit_batch)
+from test_structured_append_batch import snapshots
+from test_security_reference_comparison import reference
 from msp_bonds_vtb_reports.structured_archive_runtime import FAMILY
 from test_security_balance_audit import broker,accounts,HEADER
 
@@ -37,5 +40,86 @@ class SecurityRuntimeTests(unittest.TestCase):
         def read():raise RuntimeError('private source data')
         p=self.audit(read);self.assertEqual(p['reason'],'READ_SERVICE_UNAVAILABLE');self.assertNotIn('private source data',repr(p))
     def test_unknown_root(self):self.assertEqual(audit_registered_security_balances(None,self.reg,read_snapshot=self.snapshot)['reason'],'ARCHIVE_NOT_CONFIGURED')
+
+
+    def target_context(self):
+        grids = snapshots()
+        for i,s in enumerate(grids.values(), 10):
+            # Bind the actual sheet IDs and same version as the account read.
+            from test_structured_append_batch import bind
+            s['sheet_id'] = i
+            s['snapshot_version'] = '1'
+            s['snapshot_modified'] = '2026-01-01T00:00:00Z'
+        for tab,s in grids.items():
+            bind(tab,s)
+        return grids,10000
+    def prepare(self, refs=None, reader=None):
+        return prepare_registered_security_balances(self.root,self.reg,
+            read_snapshot=self.snapshot,read_target_context=reader or self.target_context,
+            references=[] if refs is None else refs,import_day='2026-12-11')
+    def test_registered_preflight_without_reference_holds_everything(self):
+        r=self.prepare()
+        self.assertEqual(r['status'],'SECURITY_BALANCE_PREFLIGHT_ONLY')
+        self.assertEqual(r['next_batch_rows'],0)
+        self.assertEqual(r['summary']['held_groups'],2)
+        self.assertNotIn('private_next_batch',r)
+        self.assertNotIn('US0378331005',repr(r))
+    def test_registered_preflight_verified_reference_candidates(self):
+        r=self.prepare([reference()|{'issuer_country':'RUS'}])
+        self.assertEqual(r['next_batch_rows'],2)
+        self.assertEqual(r['source_observations'],2)
+        self.assertFalse(r['write_authorized'])
+        self.assertFalse(r['import_ready'])
+    def test_registered_preflight_cross_version(self):
+        def read():
+            grids,cells=self.target_context()
+            for s in grids.values():s['snapshot_version']='2'
+            return grids,cells
+        self.assertEqual(self.prepare(reader=read)['reason'],'CROSS_TAB_SNAPSHOT_CHANGED')
+    def test_registered_preflight_registry_changes_after_target_read(self):
+        def read():
+            self.data['changed']=True
+            self.save()
+            return self.target_context()
+        self.assertEqual(self.prepare(reader=read)['reason'],'REGISTRY_CHANGED_DURING_READ')
+    def test_registered_preflight_bad_target_is_blocked(self):
+        self.assertEqual(self.prepare(reader=lambda:({},10000))['status'],'SECURITY_BALANCE_RUNTIME_BLOCKED')
+
+
+    def audit_context(self):
+        from msp_bonds_vtb_reports.cash_balance_batch import JOURNAL, CONTROL, HEADERS, canonical
+        from msp_bonds_vtb_reports.security_balance_journal import _fingerprint
+        grids,cells=self.target_context()
+        companions={}
+        for i,t in enumerate((JOURNAL,CONTROL),90):
+            s=dict(header=list(HEADERS[t]),existing_rows=[[]],grid_rows=2,sheet_id=i,
+                snapshot_complete=True,snapshot_version='1',snapshot_modified='2026-01-01T00:00:00Z')
+            s.update(_fingerprint(t,i,2,canonical(t,s['existing_rows'])))
+            companions[t]=s
+        return self.snapshot(),grids,companions,cells
+    def audit_batch(self,refs=None,reader=None):
+        return prepare_registered_security_audit_batch(self.root,self.reg,
+            read_context=reader or self.audit_context,references=[] if refs is None else refs,
+            batch_id='a'*32,approval_id='b'*32,started='2026-12-11T12:00:00+00:00',
+            finished='2026-12-11T12:01:00+00:00')
+    def test_full_registered_batch_review_only_without_references(self):
+        b=self.audit_batch()
+        self.assertEqual(b['status'],'SECURITY_AUDIT_BATCH_PREPARED_ONLY')
+        self.assertEqual((b['rows_to_add'],b['review_rows'],b['journal_rows']),(0,2,1))
+        self.assertFalse(b['write_authorized'])
+        s=summarize_registered_security_audit_batch(b)
+        self.assertNotIn('requests',s)
+        self.assertNotIn('expected',s)
+        self.assertNotIn('US0378331005',repr(s))
+    def test_full_registered_batch_verified_candidates(self):
+        b=self.audit_batch([reference()|{'issuer_country':'RUS'}])
+        self.assertEqual((b['rows_to_add'],b['review_rows'],b['journal_rows']),(2,0,1))
+        self.assertEqual(b['account_snapshot_digest'],'a'*64)
+    def test_full_registered_batch_version_mismatch(self):
+        def read():
+            a,g,c,n=self.audit_context()
+            for s in c.values():s['snapshot_version']='2'
+            return a,g,c,n
+        self.assertEqual(self.audit_batch(reader=read)['reason'],'CROSS_TAB_SNAPSHOT_CHANGED')
 
 if __name__=='__main__':unittest.main()

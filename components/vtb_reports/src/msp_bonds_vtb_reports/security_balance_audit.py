@@ -51,10 +51,14 @@ def _evidence(row, account, ns, day, digest):
         locator='depot:'+_position(e)+':depot_balance'
         attributes={k:e[k] for k in ('broker_code','name','issuer','registration','instrument_type','nominal','currency')}
     else:raise ValueError('NAMESPACE')
+    registration=e.get('registration') if ns==DEPOT else None
+    if registration is not None and not isinstance(registration,str):raise ValueError('NATIVE_REGISTRATION_TYPE')
+    registration=registration.strip() or None if registration is not None else None
+    if registration is not None and (len(registration)>512 or any(ord(c)<32 for c in registration)):raise ValueError('NATIVE_REGISTRATION_INVALID')
     value=_decimal(quantity)
     if not isinstance(c['Количество'],Decimal) or c['Количество']!=quantity or c['Источник в отчёте']!=locator or row['observation_id']!=payload_hash({'document':digest,'table':TABLE,'locator':locator}):raise ValueError('SOURCE_LOCATOR_OR_QUANTITY')
     identity={'account':account,'namespace':ns,'isin':isin,'date':day,'scope':scope,'kind':kind,'version':VERSION}
-    return {'candidate_group_id':payload_hash(identity),'identity':identity,'quantity':value,'payload_digest':payload_hash({'quantity':value,'attributes':attributes}),'instrument_type':typ,'source_sha256':digest,'locator':locator,'observation_id':row['observation_id'],'source_review':'SOURCE_SECTION_REVIEW' in row['review_reasons'] or bool(e.get('balance_identity_status'))}
+    return {'candidate_group_id':payload_hash(identity),'identity':identity,'quantity':value,'payload_digest':payload_hash({'quantity':value,'attributes':attributes}),'instrument_type':typ,'reported_registration':registration,'source_sha256':digest,'locator':locator,'observation_id':row['observation_id'],'source_review':'SOURCE_SECTION_REVIEW' in row['review_reasons'] or bool(e.get('balance_identity_status'))}
 
 
 def audit_security_balances(results, *, account_header, account_rows, snapshots_complete=False):
