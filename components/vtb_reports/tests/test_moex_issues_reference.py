@@ -79,3 +79,26 @@ class IssuesReferenceTests(unittest.TestCase):
         with sqlite3.connect(':memory:') as db:
             with self.assertRaises(ValueError):m.run_catalog(db,lambda n:b'error')
             self.assertEqual(m.load_checkpoint(db)[1],0)
+
+
+    def test_retry_after_survives_reopen(self):
+        import tempfile
+        from pathlib import Path
+        calls=[]
+        def fetch(n):
+            calls.append(n)
+            raise m.RetryableResponse(429,1000)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'cache.sqlite3'
+            db=sqlite3.connect(p)
+            a=m.run_catalog(db,fetch,run_seconds=5,wall_clock=lambda:100)
+            db.close()
+            db=sqlite3.connect(p)
+            b=m.run_catalog(db,fetch,run_seconds=5,wall_clock=lambda:200)
+            self.assertEqual(calls,[1])
+            self.assertEqual(a['resume_not_before_utc'],b['resume_not_before_utc'])
+            self.assertEqual(b['reason'],'RETRY_DEFERRED')
+            c=m.run_catalog(db,lambda n:page(n,False),run_seconds=5,wall_clock=lambda:1101)
+            self.assertEqual(c['status'],'CATALOG_WALK_COMPLETE')
+            self.assertIsNone(c['resume_not_before_utc'])
+            db.close()
