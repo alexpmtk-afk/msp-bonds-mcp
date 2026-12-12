@@ -301,6 +301,11 @@ def run_versioned_catalog(directory,fetch,*,run_seconds=600,max_pages=25,
         raise ValueError('CACHE_LOCK_PATH')
     if guard.exists() and guard.stat().st_nlink!=1:
         raise ValueError('CACHE_LOCK_PATH')
+    guard_journal=root/'generation-lock.sqlite3-journal'
+    if (guard_journal.is_symlink() or
+            (guard_journal.exists() and (not guard_journal.is_file()
+             or guard_journal.stat().st_nlink!=1 or not guard.exists()))):
+        raise ValueError('CACHE_LOCK_JOURNAL_PATH')
     lock=sqlite3.connect(guard,timeout=0)
     try:
         try:lock.execute('BEGIN IMMEDIATE')
@@ -316,6 +321,7 @@ def run_versioned_catalog(directory,fetch,*,run_seconds=600,max_pages=25,
             if p==guard:continue
             if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1:
                 raise ValueError('CACHE_DIRECTORY_CONTENT')
+            if p==guard_journal:continue
             m=GENERATION_NAME.fullmatch(p.name)
             if m:
                 generations.append(int(m[1]));continue
