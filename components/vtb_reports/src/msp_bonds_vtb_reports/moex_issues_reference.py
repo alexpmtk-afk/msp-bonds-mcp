@@ -311,16 +311,27 @@ def run_versioned_catalog(directory,fetch,*,run_seconds=600,max_pages=25,
             raise
         if lock.execute("SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchone()[0]:
             raise ValueError('CACHE_LOCK_SCHEMA')
-        generations=[]
+        generations=[];journals=[]
         for p in root.iterdir():
             if p==guard:continue
-            m=GENERATION_NAME.fullmatch(p.name)
-            if not m or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1:
+            if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1:
                 raise ValueError('CACHE_DIRECTORY_CONTENT')
-            generations.append(int(m[1]))
+            m=GENERATION_NAME.fullmatch(p.name)
+            if m:
+                generations.append(int(m[1]));continue
+            # A rollback journal left by a crash belongs to SQLite. Never
+            # remove it manually: opening the associated DB recovers it.
+            m=re.fullmatch(r'issues-(\d{4})\.sqlite3-journal',p.name)
+            if m:
+                journals.append(int(m[1]));continue
+            raise ValueError('CACHE_DIRECTORY_CONTENT')
+        if any(n not in generations for n in journals):
+            raise ValueError('ORPHAN_CACHE_JOURNAL')
         generations.sort()
         if generations!=list(range(1,len(generations)+1)) or len(generations)>MAX_GENERATIONS:
             raise ValueError('GENERATION_SEQUENCE')
+        if journals and any(n!=generations[-1] for n in journals):
+            raise ValueError('INACTIVE_GENERATION_JOURNAL')
         deadline=clock()+run_seconds
         def run(number,budget):
             path=root/f'issues-{number:04d}.sqlite3'
@@ -346,3 +357,19 @@ def run_versioned_catalog(directory,fetch,*,run_seconds=600,max_pages=25,
     finally:
         if lock.in_transaction:lock.rollback()
         lock.close()
+
+
+# Installed only in the project runtime. A CA rotation requires a reviewed
+# configuration/code update; never trust a replacement PEM merely by its name.
+HOME_BUNDLE_SHA256='bde698e5fca879f93cd5ce51d0966f42d6e1f9398d8f679d001fe10091522ad5'
+
+
+def run_home_issues_catalog():
+    """Internal on-demand entry point; no caller-supplied path, URL or trust."""
+    from msp_bonds_mcp.core.paths import runtime_dir
+    root=runtime_dir().resolve(strict=True)
+    transport=PublicTransport(root/'moex_tls'/'moex_ca_bundle.pem',HOME_BUNDLE_SHA256)
+    try:
+        return run_versioned_catalog(root/'moex_issues_cache',transport.fetch)
+    finally:
+        transport.close()
