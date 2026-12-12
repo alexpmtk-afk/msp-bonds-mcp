@@ -121,12 +121,33 @@ def compare_listing(audit,publication,listing_raw):
             if r['isin']!=d['isin']:raise ValueError('CBR_ISIN_BINDING')
             if r['registration']:cbregs[d['isin']].add(r['registration'])
     if seen!=set(groups):raise ValueError('CBR_GROUP_COVERAGE')
+    # Nearest publications may omit an issue found in another selected
+    # archive. Use all validated registration evidence for current listing
+    # matching, never to backdate a class or a historical group match.
+    evidence=publication.get('private_registration_evidence')
+    if not isinstance(evidence,dict) or set(evidence)!=wanted:
+        raise ValueError('CBR_REGISTRATION_EVIDENCE_REQUIRED')
+    for isin,rows in evidence.items():
+        if not isinstance(rows,list) or len(rows)>MAX_ROWS:
+            raise ValueError('CBR_REGISTRATION_EVIDENCE_LIMIT')
+        for r in rows:
+            if (set(r)!={'registration','publication_date','artifact_sha256','locator'}
+                    or not isinstance(r['registration'],str) or not r['registration']
+                    or not re.fullmatch(r'[0-9a-f]{64}',r['artifact_sha256'])
+                    or not isinstance(r['locator'],str) or not r['locator']):
+                raise ValueError('CBR_REGISTRATION_EVIDENCE_INVALID')
+            if datetime.strptime(r['publication_date'],'%Y-%m-%d').date().isoformat()!=r['publication_date']:
+                raise ValueError('CBR_REGISTRATION_EVIDENCE_DATE')
+            cbregs[isin].add(r['registration'])
     for r in listing['records']:
         by_reg[r['registration']].add((r['reported_type'],r['issuer'],r['registration_date']))
     reverse=defaultdict(set)
     for isin in wanted:
         for reg in native[isin]|cbregs[isin]:reverse[reg].add(isin)
     out=Counter();types=Counter();details=[]
+    dated_matches={'SAME_DATE_IDENTITY_REPORTED','EARLIER_IDENTITY_REPORTED'}
+    dated_compatible={d['isin'] for d in publication['decisions'] if d['status'] in dated_matches}
+    current_candidates=set()
     for isin in sorted(wanted):
         n=native[isin];c=cbregs[isin];reg=None;matches=set()
         if len(n)>1:status='MULTIPLE_NATIVE_REGISTRATIONS'
@@ -141,6 +162,7 @@ def compare_listing(audit,publication,listing_raw):
             else:
                 status='REGISTRATION_MATCH_CANDIDATE'
                 types[next(iter(matches))[0]]+=1
+                current_candidates.add(isin)
         out[status]+=1
         details.append({'isin':isin,'status':status,'registration':reg,
                         'native_registrations':sorted(n),'cbr_registrations':sorted(c),
@@ -148,8 +170,19 @@ def compare_listing(audit,publication,listing_raw):
     return {'status':'MOEX_LISTING_COMPARISON_ONLY','unique_isins':len(wanted),
             'artifact_sha256':listing['artifact_sha256'],'dispositions':dict(out),
             'reported_types':dict(types),'details':details,
+            'cbr_compatible_at_some_source_date':len(dated_compatible),
+            'listing_candidates':len(current_candidates),
+            'listing_additional_candidates':len(current_candidates-dated_compatible),
+            'combined_identity_candidates':len(current_candidates|dated_compatible),
+            'remaining_without_identity_candidate':len(wanted-(current_candidates|dated_compatible)),
+            # Every original date still needs independent class evidence.
+            'historical_class_review_groups':len(groups),
+            'private_identity_worklist':[
+                {'isin':d['isin'],'reason':d['status'],'native_registrations':d['native_registrations'],
+                 'cbr_registrations':d['cbr_registrations']}
+                for d in details if d['isin'] not in (current_candidates|dated_compatible)],
             'historical_validity_verified':False,'corporate_scope_verified':False,
             'write_authorized':False,'import_ready':False}
 
 def summarize_listing(result):
-    return {k:v for k,v in result.items() if k not in ('records','raw','details')}
+    return {k:v for k,v in result.items() if k not in ('records','raw','details','private_identity_worklist')}
