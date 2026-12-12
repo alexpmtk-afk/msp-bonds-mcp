@@ -90,6 +90,8 @@ def compare_publications(audit,publications):
         days=sorted(dates)
         groups={g['candidate_group_id']:g for g in audit['audit']}
         decisions=[]
+        coverage=defaultdict(list)
+        observation_days=set()
         counts=Counter()
         observation_counts=Counter()
         for item in scope['worklist']:
@@ -121,6 +123,8 @@ def compare_publications(audit,publications):
                     reason='EARLIER_IDENTITY_REPORTED'
                 counts[reason]+=1
                 observation_counts[reason]+=len(source['observations'])
+                observation_days.add(day)
+                coverage[isin].append(reason)
                 decisions.append({'group_id':g['group_id'],'isin':isin,'date':day,
                                   'status':reason,'structural_status':g['structural_status'],
                                   'publication_on_or_before':before,'publication_after':after,
@@ -128,7 +132,35 @@ def compare_publications(audit,publications):
                                   'later_evidence':sorted(later,key=lambda r:r['locator'])})
         if len(decisions)!=audit['candidate_groups'] or sum(observation_counts.values())!=audit['observations']:
             return blocked('GROUP_COVERAGE')
+        # Disjoint per-ISIN categories across all source snapshot dates.
+        # A match anywhere is not equivalent to evidence at each report date.
+        if len(coverage)!=audit['unique_isins']:
+            return blocked('ISIN_COVERAGE')
+        isin_counts=Counter()
+        scope_counts=defaultdict(Counter)
+        source_scope={x['isin']:x['status'] for x in scope['worklist']}
+        matched={'SAME_DATE_IDENTITY_REPORTED','EARLIER_IDENTITY_REPORTED'}
+        for isin,reasons in coverage.items():
+            available=bool(index[isin])
+            if 'PUBLICATION_IDENTITY_CONFLICT' in reasons:
+                category='IDENTITY_CONFLICT_AT_SELECTED_DATE'
+            elif all(r in matched for r in reasons):
+                category='IDENTITY_REPORTED_AT_OR_BEFORE_ALL_DATES'
+            elif any(r in matched for r in reasons):
+                category='IDENTITY_REPORTED_AT_OR_BEFORE_SOME_DATES'
+            elif available:
+                category='IDENTITY_REPORTED_ONLY_OUTSIDE_SELECTED_EARLIER_DATES'
+            elif any(r in ('NEAREST_PUBLICATION_UNAVAILABLE','NO_PUBLICATION_ON_OR_BEFORE_DATE') for r in reasons):
+                category='PUBLICATION_COVERAGE_INCOMPLETE'
+            else:
+                category='ISIN_NOT_REPORTED_IN_SELECTED_AVAILABLE_PUBLICATIONS'
+            isin_counts[category]+=1
+            scope_counts[source_scope[isin]][category]+=1
         return {'status':'CBR_IDENTITY_COMPARISON_ONLY','version':VERSION,
+                'unique_isins':len(coverage),'isins_found_in_any_selected_publication':sum(bool(index[k]) for k in coverage),
+                'isin_coverage':dict(isin_counts),'isin_coverage_by_source_scope':{k:dict(v) for k,v in scope_counts.items()},
+                'snapshot_date_count':len(observation_days),
+                'snapshot_date_min':min(observation_days,default=None),'snapshot_date_max':max(observation_days,default=None),
                 'publications_available':sum(v is not None for v in dates.values()),
                 'publication_gaps':dict(skipped),'groups':len(decisions),
                 'observations':sum(observation_counts.values()),
