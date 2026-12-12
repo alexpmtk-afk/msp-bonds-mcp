@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,3 +60,30 @@ class MoexCatalogTests(unittest.TestCase):
         with patch.object(moex,'MAX_PAGES',1):
             with self.assertRaisesRegex(ValueError,'PAGE_LIMIT'):
                 moex.acquire_catalog(None,None,fetch=lambda _:page(row()))
+
+
+    def test_atomic_cache_and_idempotent_reuse(self):
+        r=moex.acquire_catalog(None,None,fetch=lambda start:page(row()) if start==0 else page())
+        with sqlite3.connect(':memory:') as db:
+            first=moex.save_catalog(db,r)
+            second=moex.save_catalog(db,r)
+            self.assertTrue(first['stored'])
+            self.assertFalse(second['stored'])
+            self.assertEqual(first['snapshot_sha256'],second['snapshot_sha256'])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM moex_catalog_pages').fetchone()[0],2)
+
+    def test_cache_invalid_page_binding_rejected(self):
+        r=moex.acquire_catalog(None,None,fetch=lambda start:page(row()) if start==0 else page())
+        r['pages'][0]['sha256']='a'*64
+        with sqlite3.connect(':memory:') as db:
+            with self.assertRaisesRegex(ValueError,'CACHE_PAGE_BINDING'):
+                moex.save_catalog(db,r)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM sqlite_master').fetchone()[0],0)
+
+    def test_cache_does_not_modify_unrelated_database(self):
+        r=moex.acquire_catalog(None,None,fetch=lambda start:page(row()) if start==0 else page())
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE unrelated(a)')
+            with self.assertRaisesRegex(ValueError,'CACHE_SCHEMA'):
+                moex.save_catalog(db,r)
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),[('unrelated',)])
