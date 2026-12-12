@@ -5,6 +5,8 @@ reported identifiers and original evidence; it never infers corporate class
 from CFI or issuer name and never authorizes or performs a spreadsheet write.
 The 10-column layout was observed on HOME in the 2026-10-31 publication.
 The original 9-column fixture layout remains supported for compatibility.
+Real archives also contain a historical registration heading and blank padding.
+Only recognized fields and verified empty padding are accepted.
 """
 from collections import Counter
 from datetime import date
@@ -13,9 +15,10 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import PurePosixPath
 import re
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.error import URLError
 from zipfile import ZipFile
 
 from .security_balance_audit import _isin
@@ -28,6 +31,10 @@ MAX_XLSX_BYTES = 128*1024*1024
 MAX_XML_BYTES = 512*1024*1024
 MAX_ROWS = 1000000
 MAX_SHEETS = 16
+MAX_PHYSICAL_COLUMNS = 64
+DOWNLOAD_ATTEMPTS = 2
+DOWNLOAD_TIMEOUT_SECONDS = 60
+DOWNLOAD_DEADLINE_SECONDS = 180
 HEADERS = (
     'Идентификатор ценной бумаги в Банке России', 'ISIN',
     'Регистрационный номер выпуска ценных бумаг', 'CFI',
@@ -99,7 +106,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _fetch(url, limit, *, opener=None, clock=monotonic):
+def _fetch_once(url, limit, *, opener=None, clock=monotonic):
     # Only the full index and official dated archives may be requested.
     if url!=PAGE_URL:
         _archive_date(url)
@@ -109,7 +116,7 @@ def _fetch(url, limit, *, opener=None, clock=monotonic):
     started=clock()
     req=Request(url,headers={'User-Agent':'MSP-Bonds-Reference/1.0',
                              'Accept-Encoding':'identity'})
-    with client.open(req,timeout=15) as response:
+    with client.open(req,timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
         if response.geturl()!=url or response.status!=200:
             raise ValueError('CBR_RESPONSE_IDENTITY')
         length=response.headers.get('Content-Length')
@@ -119,7 +126,7 @@ def _fetch(url, limit, *, opener=None, clock=monotonic):
             raise ValueError('CBR_RESPONSE_ENCODING')
         output=bytearray()
         while True:
-            if clock()-started>120:
+            if clock()-started>DOWNLOAD_DEADLINE_SECONDS:
                 raise TimeoutError('CBR_DOWNLOAD_DEADLINE')
             chunk=response.read1(min(65536,limit+1-len(output)))
             if not chunk:
@@ -130,6 +137,19 @@ def _fetch(url, limit, *, opener=None, clock=monotonic):
         if not output or (length is not None and len(output)!=int(length)):
             raise ValueError('CBR_INCOMPLETE_RESPONSE')
         return bytes(output)
+
+
+def _fetch(url, limit, *, opener=None, clock=monotonic):
+    """Retry transient timeouts only. Never weaken HTTPS or retry bad schemas."""
+    for attempt in range(DOWNLOAD_ATTEMPTS):
+        try:
+            return _fetch_once(url,limit,opener=opener,clock=clock)
+        except (TimeoutError, URLError) as exc:
+            transient=isinstance(exc,TimeoutError) or isinstance(getattr(exc,'reason',None),TimeoutError)
+            if not transient or attempt+1==DOWNLOAD_ATTEMPTS:
+                raise
+            sleep(3)
+    raise RuntimeError('CBR_DOWNLOAD_ATTEMPTS')
 
 
 def fetch_publication_index(*, today):
@@ -205,7 +225,16 @@ def parse_publication(data, *, url):
             first=next(iterator,None)
             if first is None:
                 raise ValueError('CBR_HEADER_MISSING')
-            header=tuple(_header(c.value) for c in first)
+            if len(first)>MAX_PHYSICAL_COLUMNS or any(c.data_type in ('f','e') for c in first):
+                raise ValueError('CBR_HEADER_WIDTH_OR_TYPE')
+            # The 2025-09-02 and 2026-07-31 publications use the older
+            # registration heading. 2026-08-31 has six formatted blank
+            # columns after the country field. Only actual empty padding
+            # is ignored; unexpected values must never disappear.
+            header=list(_header(c.value) for c in first)
+            while header and first[len(header)-1].value in (None,''):
+                header.pop()
+            header=tuple(HEADERS[2] if v=='Номер государственной регистрации выпуска ценных бумаг' else v for v in header)
             numbered=bool(header and header[0]=='№')
             schema=header[1:] if numbered else header
             if schema==HEADERS:
@@ -217,11 +246,14 @@ def parse_publication(data, *, url):
             width=len(header)
             for n,cells in enumerate(iterator,2):
                 counts['physical_rows']+=1
-                if counts['physical_rows']>MAX_ROWS or len(cells)>width:
+                if counts['physical_rows']>MAX_ROWS or len(cells)>MAX_PHYSICAL_COLUMNS:
                     raise ValueError('CBR_ROW_LIMIT_OR_WIDTH')
                 if any(c.data_type in ('f','e') for c in cells):
                     raise ValueError('CBR_FORMULA_OR_ERROR')
-                values=[_text(c.value) for c in cells]+[None]*(width-len(cells))
+                if any(c.value not in (None,'') for c in cells[width:]):
+                    raise ValueError('CBR_UNEXPECTED_EXTRA_DATA')
+                values=[_text(c.value) for c in cells[:width]]
+                values += [None]*(width-len(values))
                 if not any(v is not None for v in values):
                     counts['blank_rows']+=1
                     continue
