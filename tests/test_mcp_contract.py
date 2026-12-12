@@ -65,6 +65,7 @@ class ComponentLayoutTests(unittest.TestCase):
                 "cbr_reference_cache.py",
                 "cbr_reference_match.py",
                 "cbr_reference_workflow.py",
+                "moex_reference_catalog.py",
                 "classifier.py",
                 "depot_pdf.py",
                 "depot_statement.py",
