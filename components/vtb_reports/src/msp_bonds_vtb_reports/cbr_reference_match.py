@@ -211,6 +211,15 @@ def compare_publications(audit,publications):
                 'publication_gaps':dict(skipped),'groups':len(decisions),
                 'observations':sum(observation_counts.values()),
                 'group_dispositions':dict(counts),'observation_dispositions':dict(observation_counts),
+                # Preserve all selected-publication identities for registration
+                # research, separately from dated group-level comparison.
+                'private_registration_evidence':{isin: [
+                    {'registration':r['registration'],'publication_date':day,
+                     'artifact_sha256':r['artifact_sha256'],'locator':r['locator']}
+                    for day,rows in sorted(index[isin].items())
+                    for r in sorted(rows,key=lambda x:x['locator'])
+                    if r['registration']]
+                    for isin in sorted(wanted)},
                 'decisions':sorted(decisions,key=lambda d:d['group_id']),
                 'historical_validity_verified':False,'corporate_scope_verified':False,
                 'business_keys_approved':0,'write_authorized':False,'import_ready':False}
@@ -219,4 +228,4 @@ def compare_publications(audit,publications):
 
 
 def summarize_comparison(result):
-    return {k:v for k,v in result.items() if k!='decisions'}
+    return {k:v for k,v in result.items() if k not in ('decisions','private_registration_evidence')}
