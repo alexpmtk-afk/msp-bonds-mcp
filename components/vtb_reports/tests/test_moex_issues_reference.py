@@ -194,3 +194,29 @@ class IssuesReferenceTests(unittest.TestCase):
             self.assertEqual(r['generation'],1)
             self.assertFalse(r['new_generation_created'])
             self.assertTrue((root/'issues-0001.sqlite3').exists())
+
+
+    def test_versioned_lock_prevents_concurrent_network_access(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'cache'
+            m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
+            lock=sqlite3.connect(root/'generation-lock.sqlite3')
+            try:
+                lock.execute('BEGIN IMMEDIATE')
+                r=m.run_versioned_catalog(root,lambda n:self.fail('concurrent fetch'))
+                self.assertEqual(r['reason'],'CACHE_IN_USE')
+            finally:
+                lock.rollback()
+                lock.close()
+
+    def test_versioned_orphan_journal_rejected(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'issues-0001.sqlite3-journal').write_bytes(b'keep')
+            with self.assertRaisesRegex(ValueError,'ORPHAN_CACHE_JOURNAL'):
+                m.run_versioned_catalog(root,lambda n:self.fail('orphan journal'))
+            self.assertEqual((root/'issues-0001.sqlite3-journal').read_bytes(),b'keep')
