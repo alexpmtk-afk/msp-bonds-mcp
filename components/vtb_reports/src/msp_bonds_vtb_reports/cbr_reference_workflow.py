@@ -64,6 +64,7 @@ def review_cached_references(audit,publications,*,db,today,allow_download=False)
         raise ValueError('DOWNLOAD_MODE_INVALID')
     selected=select_publications(audit,publications,today=today)
     errors=[]
+    publication_summary=[]
     def results():
         for pub in selected:
             try:
@@ -77,11 +78,15 @@ def review_cached_references(audit,publications,*,db,today,allow_download=False)
                                'error_type':type(exc).__name__})
                 r={'status':'CBR_PUBLICATION_UNAVAILABLE',
                    'publication_date':pub['publication_date']}
+            # Public publication metadata only, no matched portfolio IDs.
+            publication_summary.append({'publication_date':pub['publication_date'],
+                'status':r.get('status'),'reported_rows':r.get('counts',{}).get('reported_rows')})
             yield r
     comparison=compare_publications(audit,results())
     return summarize_comparison(comparison)|{
         'selected_publications':len(selected),
         'downloads_allowed':allow_download,
         'publication_errors':errors,
+        'publication_summary':publication_summary,
         'write_authorized':False,'import_ready':False,
     }
