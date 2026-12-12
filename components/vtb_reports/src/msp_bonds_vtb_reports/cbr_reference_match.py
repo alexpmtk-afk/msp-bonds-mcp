@@ -25,6 +25,39 @@ def _day(value):
     return value
 
 
+def resolve_publication_identity(rows, registrations=()):
+    """Review one ISIN at one publication day; retain all source evidence.
+
+    CBR identifies issues by ISIN plus registration number. Missing values
+    may complement the same issue but never join different issues. No class
+    or historical validity is inferred. No normalization beyond whitespace.
+    """
+    registrations={x.strip() for x in registrations if isinstance(x,str) and x.strip()}
+    if not rows:
+        return 'ABSENT', [], {}
+    if len(registrations)>1:
+        return 'NATIVE_REGISTRATION_CONFLICT', [], {}
+    selected=list(rows)
+    if registrations:
+        selected=[r for r in rows if r.get('registration') in registrations]
+        if not selected:
+            return 'REGISTRATION_NOT_CONFIRMED', [], {}
+    # Without a native number, more than one explicit registration remains
+    # ambiguous; a row without registration cannot prove which issue it is.
+    keys={(r.get('registration'),r.get('cbr_id')) for r in selected}
+    if len(keys)>1:
+        return 'MULTIPLE_ISSUE_IDENTITIES', selected, {}
+    merged={}
+    for field in IDENTITY:
+        values={r[field] for r in selected if r.get(field) not in (None,'')}
+        if len(values)>1:
+            return 'CONTRADICTORY_FIELDS', selected, {}
+        merged[field]=next(iter(values),None)
+    if not merged['registration'] or not merged['cbr_id']:
+        return 'REGISTRATION_NOT_CONFIRMED', selected, {}
+    return 'COMPATIBLE_IDENTITY',selected,merged
+
+
 def compare_publications(audit,publications):
     """Match exact identifiers; record earlier and later evidence separately.
 
@@ -92,6 +125,7 @@ def compare_publications(audit,publications):
         decisions=[]
         coverage=defaultdict(list)
         observation_days=set()
+        identity_resolution_counts=Counter()
         counts=Counter()
         observation_counts=Counter()
         for item in scope['worklist']:
@@ -108,15 +142,21 @@ def compare_publications(audit,publications):
                 # row. Missing or conflicting newer archives are not hidden.
                 matches=index[isin].get(before,[])
                 later=index[isin].get(after,[])
-                variants={payload_hash({k:r[k] for k in IDENTITY}) for r in matches}
+                # Only same-group source numbers, not a later depot statement,
+                # may narrow an ambiguous issue. Keep all original candidates.
+                native_registrations={x.get('reported_registration') for x in source['observations'] if x.get('reported_registration')}
+                resolution,selected,merged=resolve_publication_identity(matches,native_registrations)
+                identity_resolution_counts[resolution]+=1
                 if before is None:
                     reason='NO_PUBLICATION_ON_OR_BEFORE_DATE'
                 elif dates[before] is None:
                     reason='NEAREST_PUBLICATION_UNAVAILABLE'
                 elif not matches:
                     reason='ISIN_NOT_REPORTED_IN_NEAREST_PUBLICATION'
-                elif len(variants)!=1:
+                elif resolution in ('NATIVE_REGISTRATION_CONFLICT','MULTIPLE_ISSUE_IDENTITIES','CONTRADICTORY_FIELDS'):
                     reason='PUBLICATION_IDENTITY_CONFLICT'
+                elif resolution!='COMPATIBLE_IDENTITY':
+                    reason='PUBLICATION_REGISTRATION_UNCONFIRMED'
                 elif before==day:
                     reason='SAME_DATE_IDENTITY_REPORTED'
                 else:
@@ -129,7 +169,10 @@ def compare_publications(audit,publications):
                                   'status':reason,'structural_status':g['structural_status'],
                                   'publication_on_or_before':before,'publication_after':after,
                                   'earlier_or_same_day_evidence':sorted(matches,key=lambda r:r['locator']),
-                                  'later_evidence':sorted(later,key=lambda r:r['locator'])})
+                                  'later_evidence':sorted(later,key=lambda r:r['locator']),
+                                  'identity_resolution':resolution,
+                                  'selected_evidence':sorted(selected,key=lambda r:r['locator']),
+                                  'reported_identity_fields':merged})
         if len(decisions)!=audit['candidate_groups'] or sum(observation_counts.values())!=audit['observations']:
             return blocked('GROUP_COVERAGE')
         # Disjoint per-ISIN categories across all source snapshot dates.
@@ -162,6 +205,7 @@ def compare_publications(audit,publications):
                 'snapshot_date_count':len(observation_days),
                 'snapshot_date_min':min(observation_days,default=None),'snapshot_date_max':max(observation_days,default=None),
                 'publications_available':sum(v is not None for v in dates.values()),
+                'identity_resolution_counts':dict(identity_resolution_counts),
                 'publication_gaps':dict(skipped),'groups':len(decisions),
                 'observations':sum(observation_counts.values()),
                 'group_dispositions':dict(counts),'observation_dispositions':dict(observation_counts),
