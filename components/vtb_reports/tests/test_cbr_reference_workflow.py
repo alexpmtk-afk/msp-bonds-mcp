@@ -35,6 +35,9 @@ class ReferenceWorkflowTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertEqual(r['group_dispositions'],{'EARLIER_IDENTITY_REPORTED':3})
         self.assertEqual(r['publication_gaps'],{'CBR_CACHE_MISS':1})
+        self.assertEqual(r['publication_summary'],[
+            {'publication_date':'2026-01-01','status':'CBR_PUBLICATION_REPORTED_ONLY','reported_rows':1},
+            {'publication_date':'2026-02-01','status':'CBR_CACHE_MISS','reported_rows':None}])
         self.assertFalse(r['import_ready'])
         self.assertNotIn(ISIN,repr(r))
 
