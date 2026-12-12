@@ -191,6 +191,8 @@ def compare_publications(audit,publications):
                 category='IDENTITY_REPORTED_AT_OR_BEFORE_ALL_DATES'
             elif any(r in matched for r in reasons):
                 category='IDENTITY_REPORTED_AT_OR_BEFORE_SOME_DATES'
+            elif 'PUBLICATION_REGISTRATION_UNCONFIRMED' in reasons:
+                category='REGISTRATION_NOT_CONFIRMED_AT_SELECTED_DATE'
             elif available:
                 category='IDENTITY_REPORTED_ONLY_OUTSIDE_SELECTED_EARLIER_DATES'
             elif any(r in ('NEAREST_PUBLICATION_UNAVAILABLE','NO_PUBLICATION_ON_OR_BEFORE_DATE') for r in reasons):
