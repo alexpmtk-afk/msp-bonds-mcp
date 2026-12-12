@@ -143,7 +143,7 @@ class IssuesReferenceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)/'cache'
+            root=Path(d).resolve(strict=True)/'cache'
             first=m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
             old=root/'issues-0001.sqlite3'
             original=old.read_bytes()
@@ -164,7 +164,7 @@ class IssuesReferenceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)/'cache'
+            root=Path(d).resolve(strict=True)/'cache'
             first=m.run_versioned_catalog(root,lambda n:page(n,False))
             def unexpected(n):self.fail('completed cache must be reused')
             second=m.run_versioned_catalog(root,unexpected)
@@ -176,7 +176,7 @@ class IssuesReferenceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
+            root=Path(d).resolve(strict=True)
             (root/'unrelated.txt').write_text('keep')
             with self.assertRaisesRegex(ValueError,'CACHE_DIRECTORY_CONTENT'):
                 m.run_versioned_catalog(root,lambda n:page(n))
@@ -187,7 +187,7 @@ class IssuesReferenceTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d,patch.object(m,'MAX_GENERATIONS',1):
-            root=Path(d)/'cache'
+            root=Path(d).resolve(strict=True)/'cache'
             m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
             r=m.run_versioned_catalog(root,lambda n:page(n).replace(b'TEST1</td>',b'NEW1</td>'))
             self.assertEqual(r['reason'],'GENERATION_RETENTION_LIMIT')
@@ -200,7 +200,7 @@ class IssuesReferenceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)/'cache'
+            root=Path(d).resolve(strict=True)/'cache'
             m.run_versioned_catalog(root,lambda n:page(n),max_pages=1)
             lock=sqlite3.connect(root/'generation-lock.sqlite3')
             try:
@@ -215,7 +215,7 @@ class IssuesReferenceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
+            root=Path(d).resolve(strict=True)
             (root/'issues-0001.sqlite3-journal').write_bytes(b'keep')
             with self.assertRaisesRegex(ValueError,'ORPHAN_CACHE_JOURNAL'):
                 m.run_versioned_catalog(root,lambda n:self.fail('orphan journal'))
