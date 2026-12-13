@@ -86,7 +86,7 @@ class PublicTransport:
                 self.conn=http.client.HTTPSConnection(HOST,timeout=15,context=self.ctx)
                 self.conn.connect()
             self.conn.sock.settimeout(60)
-            self.conn.request('POST',PATH,body=payload,headers={
+            self.conn.request('GET' if page==1 else 'POST',PATH,body=None if page==1 else payload,headers={
                 'Content-Type':'application/x-www-form-urlencoded',
                 'Accept':'text/html','Accept-Encoding':'identity',
                 'Referer':URL,'User-Agent':'MSP-Bonds-Reference/1.0'})
@@ -120,8 +120,13 @@ class CatalogParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.tables=[];self.matches=[];self.links=set();self.forms=[]
         self.form=None;self.pager=False
+        self.active_pages=[];self.active_text=None;self.totals=[];self.total_text=None
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
+        if tag=='span' and 'pnav_act' in a.get('class','').split():
+            self.active_text=[]
+        if tag=='p' and 'mt15' in a.get('class','').split():
+            self.total_text=[]
         if tag=='form':
             self.form={} if a.get('name')=='issuesearchfm' and a.get('method','').lower()=='post' and a.get('action')==PATH else None
         elif tag=='input' and self.form is not None:
@@ -140,10 +145,18 @@ class CatalogParser(HTMLParser):
             if tag=='tr':t['row']=[];t['cell']=None
             elif tag in ('td','th') and t['row'] is not None:t['cell']=[]
     def handle_data(self,data):
+        if self.active_text is not None:self.active_text.append(data)
+        if self.total_text is not None:self.total_text.append(data)
         if self.tables:
             t=self.tables[-1];t['text'].append(data)
             if t['cell'] is not None:t['cell'].append(data)
     def handle_endtag(self,tag):
+        if tag=='span' and self.active_text is not None:
+            self.active_pages.append(''.join(self.active_text).strip());self.active_text=None
+        if tag=='p' and self.total_text is not None:
+            value=' '.join(''.join(self.total_text).split());self.total_text=None
+            m=re.search(r'Найдено записей:\s*([0-9 ]+)\Z',value)
+            if m:self.totals.append(int(m[1].replace(' ','')))
         if tag=='form' and self.form is not None:
             self.forms.append(self.form);self.form=None
         if not self.tables:return
@@ -165,8 +178,21 @@ def parse_page(raw,page):
     p=CatalogParser();p.feed(raw.decode('utf-8-sig'));p.close()
     if p.tables or len(p.matches)!=1 or len(p.forms)!=1 or not p.pager:
         raise ValueError('CATALOG_SCHEMA')
-    if p.forms[0]!={'pge':str(page),'issrch':'1','exsstr':'','sstr':''}:
-        raise ValueError('FORM_PAGE_BINDING')
+    # The returned hidden field is a form input, not proof of the page
+    # actually rendered. Require the visible pager and empty search instead.
+    form=p.forms[0]
+    if (set(form)!={'pge','issrch','exsstr','sstr'}
+            or not re.fullmatch(r'[0-9]{1,4}',form['pge'])
+            or not 1<=int(form['pge'])<=MAX_PAGES
+            or form['issrch'] not in ('0','1') or form['exsstr'] or form['sstr']):
+        raise ValueError('FORM_SEARCH_BINDING')
+    if not p.active_pages or set(p.active_pages)!={str(page)}:
+        raise ValueError('VISIBLE_PAGE_BINDING')
+    if not p.totals or len(set(p.totals))!=1 or not 1<=p.totals[0]<=MAX_PAGES*PAGE_SIZE:
+        raise ValueError('VISIBLE_TOTAL_BINDING')
+    total=p.totals[0]
+    expected_rows=min(PAGE_SIZE,total-(page-1)*PAGE_SIZE)
+    if expected_rows<=0:raise ValueError('PAGE_OUTSIDE_TOTAL')
     rows=[];issuer='';numbers=[]
     for r in p.matches[0]:
         if len(r)==2 and not r[0]:
@@ -175,13 +201,14 @@ def parse_page(raw,page):
             raise ValueError('CATALOG_ROW')
         numbers.append(int(r[0][:-1]))
         rows.append(dict(zip(('reported_type','shortname','secid','registration','isin'),r[1:]))|{'issuer':issuer,'row':numbers[-1]})
-    if not 1<=len(rows)<=PAGE_SIZE:raise ValueError('CATALOG_ROW_COUNT')
+    if len(rows)!=expected_rows:raise ValueError('CATALOG_ROW_COUNT')
     if numbers!=list(range(numbers[0],numbers[0]+len(rows))) or numbers[0] not in (1,(page-1)*PAGE_SIZE+1):
         raise ValueError('ROW_SEQUENCE')
     future={n for n in p.links if n>page}
-    if any(n>MAX_PAGES for n in p.links) or (future and len(rows)!=PAGE_SIZE):
-        raise ValueError('PAGINATION_LIMIT_OR_SHORT_PAGE')
-    return {'rows':rows,'next_page':page+1 if future else None,'page':page,
+    last=(total+PAGE_SIZE-1)//PAGE_SIZE
+    if any(not 1<=n<=last for n in p.links) or (page<last and page+1 not in future) or (page==last and future):
+        raise ValueError('PAGINATION_TOTAL_MISMATCH')
+    return {'rows':rows,'next_page':page+1 if page<last else None,'page':page,'reported_total':total,
             'sha256':sha256(raw).hexdigest(),
             'row_digest':sha256(repr([tuple(r[k] for k in ('reported_type','shortname','secid','registration','isin')) for r in rows]).encode()).hexdigest()}
 
@@ -205,12 +232,14 @@ def _init(db):
 def load_checkpoint(db):
     """Validate all stored bytes and page continuity before resuming."""
     _init(db)
-    next_page=1;rows=0;size=0;seen=set()
+    next_page=1;rows=0;size=0;seen=set();total=None
     for page,digest,row_digest,raw in db.execute('SELECT page,digest,row_digest,raw FROM issue_pages ORDER BY page'):
         if page!=next_page:raise ValueError('CACHE_PAGE_SEQUENCE')
         parsed=parse_page(raw,page)
         if parsed['sha256']!=digest or parsed['row_digest']!=row_digest or row_digest in seen:
             raise ValueError('CACHE_PAGE_INTEGRITY')
+        if total is None:total=parsed['reported_total']
+        elif total!=parsed['reported_total']:raise ValueError('CACHE_TOTAL_CHANGED')
         seen.add(row_digest);rows+=len(parsed['rows']);size+=len(raw);next_page=parsed['next_page']
         if size>MAX_CACHE:raise ValueError('CACHE_SIZE')
     return next_page,rows,size,seen
@@ -227,6 +256,8 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
     next_page,rows,size,seen=load_checkpoint(db)
     deadline=clock()+run_seconds
     reason=None;added=0;source_changed=False;anchors_checked=0
+    first=db.execute('SELECT raw FROM issue_pages WHERE page=1').fetchone()
+    total=parse_page(first[0],1)['reported_total'] if first else None
     def defer(delay):
         # A Retry-After restriction survives process restart. Do not retry
         # earlier just because the next MCP invocation has a fresh budget.
@@ -252,12 +283,16 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
             current=parse_page(raw,anchor)
             anchors_checked+=1
             if (previous['rows']!=current['rows']
-                    or previous['next_page']!=current['next_page']):
+                    or previous['next_page']!=current['next_page']
+                    or previous['reported_total']!=current['reported_total']):
                 source_changed=True;reason='SOURCE_CHECKPOINT_CHANGED';break
     while next_page is not None and added<max_pages and reason is None:
         raw,reason=fetch_with_checkpoint(next_page)
         if raw is None:break
         parsed=parse_page(raw,next_page)
+        if total is None:total=parsed['reported_total']
+        elif total!=parsed['reported_total']:
+            source_changed=True;reason='SOURCE_TOTAL_CHANGED';break
         if parsed['row_digest'] in seen:raise ValueError('REPEATED_PAGE_CONTENT')
         if size+len(raw)>MAX_CACHE:raise ValueError('CACHE_SIZE')
         with db:
@@ -270,6 +305,7 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
                        'CATALOG_WALK_COMPLETE' if next_page is None else 'CATALOG_RESUME_PENDING'),
             'next_page':next_page,'pages_saved':len(seen),'rows_saved':rows,'pages_added':added,
             'checkpoint_pages_revalidated':anchors_checked,
+            'reported_total':total,
             'source_checkpoint_changed':source_changed,
             'coherent_provider_snapshot_verified':False,
             'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
