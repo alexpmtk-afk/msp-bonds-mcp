@@ -3,10 +3,11 @@ import unittest
 import ssl
 from msp_bonds_vtb_reports import moex_issues_reference as m
 
-def page(n,more=True):
+def page(n,more=True,total=None):
+    total=total if total is not None else (n+int(more))*50
     links='<a href="javascript:fChPage(%d)">next</a>'%(n+1) if more else ''
-    rows=''.join('<tr><td>%d.</td><td>Облигация корпоративная</td><td></td><td>TEST%d</td><td>REG%d</td><td>US0378331005</td></tr>'%(i,i,i) for i in range((n-1)*50+1,n*50+1))
-    return ('<html><form name="issuesearchfm" action="/ru/spot/issues.aspx" method="post"><input name="pge" value="%d"><input name="issrch" value="1"><input name="exsstr" value=""><input name="sstr" value=""></form><table><tr><td>Страницы:%s</td></tr></table><table><tr>'%(n,links)+''.join('<th>'+v+'</th>' for v in m.HEADER)+'</tr><tr><td> </td><td>Issuer</td></tr>'+rows+'</table></html>').encode()
+    rows=''.join('<tr><td>%d.</td><td>Облигация корпоративная</td><td></td><td>TEST%d</td><td>REG%d</td><td>US0378331005</td></tr>'%(i,i,i) for i in range((n-1)*50+1,min(n*50,total)+1))
+    return ('<html><form name="issuesearchfm" action="/ru/spot/issues.aspx" method="post"><input name="pge" value="%d"><input name="issrch" value="1"><input name="exsstr" value=""><input name="sstr" value=""></form><p class="mt15">Найдено записей: %d</p><table><tr><td>Страницы:<span class="pnav_act">%d</span>%s</td></tr></table><table><tr>'%(n,total,n,links)+''.join('<th>'+v+'</th>' for v in m.HEADER)+'</tr><tr><td> </td><td>Issuer</td></tr>'+rows+'</table></html>').encode()
 
 class IssuesReferenceTests(unittest.TestCase):
     def test_parse_schema_and_issuer(self):
@@ -16,7 +17,7 @@ class IssuesReferenceTests(unittest.TestCase):
         self.assertEqual(p['next_page'],2)
 
     def test_form_binding(self):
-        with self.assertRaisesRegex(ValueError,'FORM_PAGE_BINDING'):m.parse_page(page(1),2)
+        with self.assertRaisesRegex(ValueError,'VISIBLE_PAGE_BINDING'):m.parse_page(page(1),2)
 
     def test_resume_revalidates_anchor_without_duplicate_storage(self):
         calls=[]
@@ -124,14 +125,14 @@ class IssuesReferenceTests(unittest.TestCase):
 
     def test_resume_revalidates_first_and_last_only(self):
         with sqlite3.connect(':memory:') as db:
-            m.run_catalog(db,lambda n:page(n),max_pages=3)
+            m.run_catalog(db,lambda n:page(n,total=200),max_pages=3)
             calls=[]
             def fetch(n):
                 calls.append(n)
                 return page(n,False)
             # Keep both anchor pages identical to their original versions.
             def same_anchors(n):
-                return fetch(n) if n==4 else (calls.append(n) or page(n))
+                return fetch(n) if n==4 else (calls.append(n) or page(n,total=200))
             r=m.run_catalog(db,same_anchors,max_pages=1)
             self.assertEqual(calls,[1,3,4])
             self.assertEqual(r['status'],'CATALOG_WALK_COMPLETE')
@@ -220,3 +221,31 @@ class IssuesReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'ORPHAN_CACHE_JOURNAL'):
                 m.run_versioned_catalog(root,lambda n:self.fail('orphan journal'))
             self.assertEqual((root/'issues-0001.sqlite3-journal').read_bytes(),b'keep')
+
+
+    def test_hidden_page_reset_does_not_override_visible_page(self):
+        raw=page(2,False).replace(b'name="pge" value="2"',b'name="pge" value="1"')
+        self.assertEqual(m.parse_page(raw,2)['reported_total'],100)
+        with self.assertRaisesRegex(ValueError,'VISIBLE_PAGE_BINDING'):
+            m.parse_page(raw,1)
+
+    def test_partial_final_page(self):
+        p=m.parse_page(page(2,False,total=63),2)
+        self.assertEqual(len(p['rows']),13)
+        self.assertIsNone(p['next_page'])
+
+    def test_changed_total_during_walk_is_not_committed(self):
+        with sqlite3.connect(':memory:') as db:
+            r=m.run_catalog(db,lambda n:page(n,total=100) if n==1 else page(n,total=150))
+            self.assertEqual(r['status'],'CATALOG_REFRESH_REQUIRED')
+            self.assertEqual(r['reason'],'SOURCE_TOTAL_CHANGED')
+            self.assertEqual(r['rows_saved'],50)
+
+    def test_incomplete_page_with_missing_next_link(self):
+        with self.assertRaisesRegex(ValueError,'PAGINATION_TOTAL_MISMATCH'):
+            m.parse_page(page(1,False,total=100),1)
+
+    def test_nonempty_search_rejected(self):
+        raw=page(1).replace(b'name="sstr" value=""',b'name="sstr" value="filtered"')
+        with self.assertRaisesRegex(ValueError,'FORM_SEARCH_BINDING'):
+            m.parse_page(raw,1)
