@@ -197,10 +197,17 @@ def parse_page(raw,page):
     for r in p.matches[0]:
         if len(r)==2 and not r[0]:
             issuer=r[1];continue
-        if len(r)!=6 or not re.fullmatch(r'\d+\.',r[0]) or not r[1] or not r[3]:
+        if len(r)!=6 or not re.fullmatch(r'\d+\.',r[0]) or not r[3]:
             raise ValueError('CATALOG_ROW')
         numbers.append(int(r[0][:-1]))
-        rows.append(dict(zip(('reported_type','shortname','secid','registration','isin'),r[1:]))|{'issuer':issuer,'row':numbers[-1]})
+        # Observed in the verified public catalog capture of 2026-12-15:
+        # three structurally valid numbered rows have an empty reported type.
+        # Preserve empty fields as source evidence. Do not assign a type or
+        # infer identity from the trading code, issuer or neighboring rows.
+        record=dict(zip(('reported_type','shortname','secid','registration','isin'),r[1:]))|{'issuer':issuer,'row':numbers[-1]}
+        record['missing_reference_fields']=[key for key in ('reported_type','registration','isin','issuer') if not record[key]]
+        record['reported_type_available']=bool(record['reported_type'])
+        rows.append(record)
     if len(rows)!=expected_rows:raise ValueError('CATALOG_ROW_COUNT')
     if numbers!=list(range(numbers[0],numbers[0]+len(rows))) or numbers[0] not in (1,(page-1)*PAGE_SIZE+1):
         raise ValueError('ROW_SEQUENCE')
@@ -209,6 +216,8 @@ def parse_page(raw,page):
     if any(not 1<=n<=last for n in p.links) or (page<last and page+1 not in future) or (page==last and future):
         raise ValueError('PAGINATION_TOTAL_MISMATCH')
     return {'rows':rows,'next_page':page+1 if page<last else None,'page':page,'reported_total':total,
+            'missing_reported_type_rows':sum(not r['reported_type_available'] for r in rows),
+            'historical_validity_verified':False,
             'sha256':sha256(raw).hexdigest(),
             'row_digest':sha256(repr([tuple(r[k] for k in ('reported_type','shortname','secid','registration','isin')) for r in rows]).encode()).hexdigest()}
 
@@ -258,6 +267,8 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
     reason=None;added=0;source_changed=False;anchors_checked=0
     first=db.execute('SELECT raw FROM issue_pages WHERE page=1').fetchone()
     total=parse_page(first[0],1)['reported_total'] if first else None
+    missing_type_rows=sum(parse_page(raw,page)['missing_reported_type_rows']
+                          for page,raw in db.execute('SELECT page,raw FROM issue_pages ORDER BY page'))
     def defer(delay):
         # A Retry-After restriction survives process restart. Do not retry
         # earlier just because the next MCP invocation has a fresh budget.
@@ -298,6 +309,7 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
         with db:
             db.execute('INSERT INTO issue_pages VALUES(?,?,?,?)',(next_page,parsed['sha256'],parsed['row_digest'],raw))
             db.execute('DELETE FROM issue_retry WHERE id=1')
+        missing_type_rows+=parsed['missing_reported_type_rows']
         seen.add(parsed['row_digest']);rows+=len(parsed['rows']);size+=len(raw)
         next_page=parsed['next_page'];added+=1
     saved=db.execute('SELECT not_before FROM issue_retry WHERE id=1').fetchone()
@@ -306,6 +318,7 @@ def run_catalog(db,fetch,*,run_seconds=600,max_pages=25,clock=time.monotonic,sle
             'next_page':next_page,'pages_saved':len(seen),'rows_saved':rows,'pages_added':added,
             'checkpoint_pages_revalidated':anchors_checked,
             'reported_total':total,
+            'missing_reported_type_rows':missing_type_rows,
             'source_checkpoint_changed':source_changed,
             'coherent_provider_snapshot_verified':False,
             'reason':None if next_page is None else reason or 'RUN_PAGE_BUDGET',
