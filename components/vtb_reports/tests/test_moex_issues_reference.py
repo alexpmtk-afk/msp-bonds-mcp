@@ -249,3 +249,37 @@ class IssuesReferenceTests(unittest.TestCase):
         raw=page(1).replace(b'name="sstr" value=""',b'name="sstr" value="filtered"')
         with self.assertRaisesRegex(ValueError,'FORM_SEARCH_BINDING'):
             m.parse_page(raw,1)
+
+
+    def test_missing_type_is_preserved_without_inference(self):
+        raw=page(1,False).replace('Облигация корпоративная'.encode(),b'',3)
+        p=m.parse_page(raw,1)
+        self.assertEqual(len(p['rows']),50)
+        self.assertEqual(p['missing_reported_type_rows'],3)
+        self.assertEqual(p['rows'][0]['reported_type'],'')
+        self.assertFalse(p['rows'][0]['reported_type_available'])
+        self.assertIn('reported_type',p['rows'][0]['missing_reference_fields'])
+        self.assertTrue(p['rows'][3]['reported_type_available'])
+        self.assertFalse(p['historical_validity_verified'])
+        self.assertFalse(p['rows'][0]['registration']=='')
+
+    def test_missing_registration_not_filled(self):
+        raw=page(1,False).replace(b'<td>REG1</td>',b'<td></td>')
+        p=m.parse_page(raw,1)
+        self.assertEqual(p['rows'][0]['registration'],'')
+        self.assertIn('registration',p['rows'][0]['missing_reference_fields'])
+
+    def test_missing_type_count_persisted_after_reopen(self):
+        raw=page(1,False).replace('Облигация корпоративная'.encode(),b'',3)
+        with sqlite3.connect(':memory:') as db:
+            a=m.run_catalog(db,lambda n:raw)
+            b=m.run_catalog(db,lambda n:self.fail('unexpected fetch'))
+            self.assertEqual(a['missing_reported_type_rows'],3)
+            self.assertEqual(b['missing_reported_type_rows'],3)
+            self.assertFalse(b['import_ready'])
+            self.assertEqual(b['rows_saved'],50)
+
+    def test_missing_trading_code_still_rejected(self):
+        raw=page(1,False).replace(b'<td>TEST1</td>',b'<td></td>')
+        with self.assertRaisesRegex(ValueError,'CATALOG_ROW'):
+            m.parse_page(raw,1)
