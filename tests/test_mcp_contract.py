@@ -24,6 +24,15 @@ def child_names(path):
     return {entry.name for entry in path.iterdir() if entry.name != "__pycache__"}
 
 
+def without_schema_titles(value):
+    """Ignore JSON Schema display annotations; compare executable constraints."""
+    if isinstance(value, dict):
+        return {key: without_schema_titles(item) for key, item in value.items() if key != "title"}
+    if isinstance(value, list):
+        return [without_schema_titles(item) for item in value]
+    return value
+
+
 class ComponentLayoutTests(unittest.TestCase):
     def test_functional_components_own_sources_tests_docs_config_and_metadata(self):
         self.assertEqual(child_names(PACKAGE), {"__init__.py", "core"})
@@ -250,7 +259,7 @@ class ComponentLayoutTests(unittest.TestCase):
         )
         self.assertEqual(len(current_by_name), 26)
         self.assertEqual(len(actual_by_name), 33)
-        self.assertEqual(actual, draft_expected)
+        self.assertEqual(without_schema_titles(actual), without_schema_titles(draft_expected))
         self.assertEqual(set(actual_by_name) - set(current_by_name),
                          {"bond_review_observations", "bond_read_observations",
                           "bond_save_observations", "bond_research_store_status",
