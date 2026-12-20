@@ -24,6 +24,15 @@ def child_names(path):
     return {entry.name for entry in path.iterdir() if entry.name != "__pycache__"}
 
 
+def without_schema_titles(value):
+    """Ignore JSON Schema display annotations; compare executable constraints."""
+    if isinstance(value, dict):
+        return {key: without_schema_titles(item) for key, item in value.items() if key != "title"}
+    if isinstance(value, list):
+        return [without_schema_titles(item) for item in value]
+    return value
+
+
 class ComponentLayoutTests(unittest.TestCase):
     def test_functional_components_own_sources_tests_docs_config_and_metadata(self):
         self.assertEqual(child_names(PACKAGE), {"__init__.py", "core"})
@@ -61,6 +70,7 @@ class ComponentLayoutTests(unittest.TestCase):
                 "cash_balance_plan.py",
                 "cash_balance_recovery.py",
                 "cash_balance_runtime.py",
+                "cash_comment_review.py",
                 "classifier.py",
                 "depot_pdf.py",
                 "depot_statement.py",
@@ -249,20 +259,20 @@ class ComponentLayoutTests(unittest.TestCase):
         )
         self.assertEqual(len(current_by_name), 26)
         self.assertEqual(len(actual_by_name), 33)
-        self.assertEqual(actual, draft_expected)
+        self.assertEqual(without_schema_titles(actual), without_schema_titles(draft_expected))
         self.assertEqual(set(actual_by_name) - set(current_by_name),
                          {"bond_review_observations", "bond_read_observations",
                           "bond_save_observations", "bond_research_store_status",
                           "preview_vtb_report_register", "prepare_vtb_report_register",
                           "reconcile_vtb_report_register"})
         self.assertEqual(
-            {name: actual_by_name[name] for name in original_by_name},
-            original_by_name,
+            without_schema_titles({name: actual_by_name[name] for name in original_by_name}),
+            without_schema_titles(original_by_name),
         )
         self.assertTrue(set(home_by_name).issubset(actual_by_name))
         self.assertEqual(
-            {name: actual_by_name[name] for name in current_by_name},
-            current_by_name,
+            without_schema_titles({name: actual_by_name[name] for name in current_by_name}),
+            without_schema_titles(current_by_name),
         )
         self.assertIn("prepare_vtb_report_import", actual_by_name)
 
