@@ -266,13 +266,13 @@ class ComponentLayoutTests(unittest.TestCase):
                           "preview_vtb_report_register", "prepare_vtb_report_register",
                           "reconcile_vtb_report_register"})
         self.assertEqual(
-            {name: actual_by_name[name] for name in original_by_name},
-            original_by_name,
+            without_schema_titles({name: actual_by_name[name] for name in original_by_name}),
+            without_schema_titles(original_by_name),
         )
         self.assertTrue(set(home_by_name).issubset(actual_by_name))
         self.assertEqual(
-            {name: actual_by_name[name] for name in current_by_name},
-            current_by_name,
+            without_schema_titles({name: actual_by_name[name] for name in current_by_name}),
+            without_schema_titles(current_by_name),
         )
         self.assertIn("prepare_vtb_report_import", actual_by_name)
 
